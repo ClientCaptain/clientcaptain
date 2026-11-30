@@ -1,0 +1,149 @@
+import ipaddress
+import json
+from typing import Literal
+
+import dns.exception
+import dns.resolver
+import httpx
+import typer
+from rich.console import Console
+from rich.table import Table
+
+app = typer.Typer(add_completion=False, no_args_is_help=True)
+console = Console()
+DEFAULT_API_URL = "https://www.api.clientcaptain.io"
+USER_AGENT = "clientcaptain-cli/1.0.0"
+VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
+
+
+@app.callback()
+def main() -> None:
+    """ClientCaptain deterministic screening CLI."""
+
+
+def resolve(domain: str, record: str) -> tuple[Literal["ok", "absent", "error"], list[str]]:
+    try:
+        answers = dns.resolver.resolve(domain, record, lifetime=2.0)
+        return "ok", [answer.to_text().strip('"') for answer in answers]
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return "absent", []
+    except (dns.exception.Timeout, dns.resolver.NoNameservers, Exception):
+        return "error", []
+
+
+def target_type(target: str) -> Literal["email", "domain", "ip"]:
+    try:
+        ipaddress.ip_address(target)
+        return "ip"
+    except ValueError:
+        pass
+    if "@" in target and not target.startswith("@") and not target.endswith("@"):
+        return "email"
+    return "domain"
+
+
+def add_dns_rows(table: Table, domain: str) -> None:
+    mx_state, mx_records = resolve(domain, "MX")
+    txt_state, txt_records = resolve(domain, "TXT")
+    dmarc_state, dmarc_records = resolve(f"_dmarc.{domain}", "TXT")
+
+    mx_status = "UNAVAILABLE" if mx_state == "error" else ("PASS" if mx_records else "FAIL")
+    spf_ok = any(v.upper().startswith("V=SPF1") for v in txt_records)
+    spf_status = "UNAVAILABLE" if txt_state == "error" else ("PASS" if spf_ok else "FAIL")
+    dmarc_ok = any(v.upper().startswith("V=DMARC1") for v in dmarc_records)
+    dmarc_status = "UNAVAILABLE" if dmarc_state == "error" else ("PASS" if dmarc_ok else "FAIL")
+
+    table.add_row("MX", mx_status, domain)
+    table.add_row("SPF", spf_status, domain)
+    table.add_row("DMARC", dmarc_status, f"_dmarc.{domain}")
+
+
+@app.command()
+def check(
+    target: str = typer.Argument(..., help="Email, domain, IPv4, or IPv6 address"),
+    json_output: bool = typer.Option(False, "--json", "-j", help="Print raw JSON API response"),
+    api_url: str = typer.Option(
+        DEFAULT_API_URL,
+        "--api-url",
+        envvar="CLIENTCAPTAIN_API_URL",
+        help="Screening API base URL (or set CLIENTCAPTAIN_API_URL)",
+    ),
+):
+    """Screen a target using local DNS checks and ClientCaptain threat intelligence."""
+    normalized = target.strip()
+    if not normalized:
+        console.print("[red]Target cannot be empty.[/red]")
+        raise typer.Exit(code=2)
+
+    kind = target_type(normalized)
+    table = Table(title=f"ClientCaptain check: {normalized}", show_header=True, header_style="bold cyan")
+    table.add_column("Check", style="bold")
+    table.add_column("Status")
+    table.add_column("Details")
+
+    payload: dict[str, str | None] = {"email": None, "domain": None, "ip": None}
+    if kind == "email":
+        domain = normalized.rsplit("@", 1)[-1].lower().rstrip(".")
+        add_dns_rows(table, domain)
+        payload["email"] = normalized
+    elif kind == "domain":
+        domain = normalized.lower().rstrip(".")
+        add_dns_rows(table, domain)
+        payload["domain"] = domain
+    else:
+        parsed_ip = str(ipaddress.ip_address(normalized))
+        table.add_row("IP format", "PASS", parsed_ip)
+        payload["ip"] = parsed_ip
+
+    endpoint = f"{api_url.rstrip('/')}/v1/screen"
+    api_error = False
+    data: dict = {}
+
+    try:
+        with httpx.Client(timeout=5.0, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+            response = client.post(endpoint, json=payload)
+            response.raise_for_status()
+            data = response.json()
+
+        verdict = data.get("verdict") if isinstance(data, dict) else None
+        if verdict not in VALID_VERDICTS:
+            api_error = True
+            table.add_row("Live threat API", "INVALID RESPONSE", "Missing or unrecognized verdict")
+        else:
+            for signal in data.get("signals", []):
+                if signal.get("rule") == "disposable_email":
+                    table.add_row("Disposable email", "FAIL", signal.get("email_domain", ""))
+                elif signal.get("rule") == "ip_blocklist":
+                    table.add_row(
+                        "IP blocklist",
+                        "FAIL",
+                        f"{signal.get('network')} · {signal.get('source')} · {signal.get('hit_count')} hits",
+                    )
+            table.add_row("API verdict", verdict, endpoint)
+    except httpx.HTTPStatusError as exc:
+        api_error = True
+        try:
+            response_detail = exc.response.json().get("detail")
+        except ValueError:
+            response_detail = None
+        detail = f"HTTP {exc.response.status_code}"
+        if response_detail:
+            detail = f"{detail}: {response_detail}"
+        table.add_row("Live threat API", "UNAVAILABLE", detail)
+    except (httpx.RequestError, ValueError) as exc:
+        api_error = True
+        table.add_row("Live threat API", "UNAVAILABLE", str(exc))
+
+    if json_output:
+        if api_error:
+            raise typer.Exit(code=1)
+        typer.echo(json.dumps(data, indent=2))
+        return
+
+    console.print(table)
+    if api_error:
+        raise typer.Exit(code=1)
+
+
+if __name__ == "__main__":
+    app()
