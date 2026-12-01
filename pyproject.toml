@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "clientcaptain"
 version = "1.0.0"
-description = "Open-source threat intelligence for deterministic email, domain, and IP screening."
+description = "Open-source screening for identity primitives."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
