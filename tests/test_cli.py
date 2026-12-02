@@ -1,6 +1,8 @@
 import json
 import unittest
 from unittest.mock import patch
+import tempfile
+from pathlib import Path
 
 import httpx
 from typer.testing import CliRunner
@@ -146,6 +148,73 @@ class CheckCommandTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 1)
         self.assertIn("INVALID RESPONSE", result.output)
 
+    def test_file_screens_multiple_targets_and_ignores_comments(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            batch_file = Path(tmpdir) / "targets.txt"
+            batch_file.write_text(
+                "# Comment line\n\nuser@example.com\n  example.org  \n8.8.8.8\n",
+                encoding="utf-8",
+            )
+
+            with (
+                patch.object(cli, "resolve", return_value=("ok", ["record"])),
+                install_mock_client(handler),
+            ):
+                result = runner.invoke(cli.app, ["check", "--file", str(batch_file)])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(
+            [json.loads(req.content) for req in requests],
+            [
+                {"email": "user@example.com", "domain": None, "ip": None},
+                {"email": None, "domain": "example.org", "ip": None},
+                {"email": None, "domain": None, "ip": "8.8.8.8"},
+            ],
+        )
+
+    def test_rejects_both_target_and_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            batch_file = Path(tmpdir) / "targets.txt"
+            batch_file.write_text("example.com\n", encoding="utf-8")
+
+            result = runner.invoke(cli.app, ["check", "example.com", "--file", str(batch_file)])
+
+        self.assertEqual(result.exit_code, 2)
+        self.assertIn("not both", result.output)
+
+    def test_rejects_neither_target_nor_file(self):
+        result = runner.invoke(cli.app, ["check"])
+
+        self.assertEqual(result.exit_code, 2)
+        self.assertIn("Provide either", result.output)
+
+    def test_file_propagates_nonzero_exit_when_any_target_fails(self):
+        def handler(request):
+            payload = json.loads(request.content)
+            if payload["ip"] == "127.0.0.1":
+                raise httpx.ConnectError("service offline", request=request)
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            batch_file = Path(tmpdir) / "targets.txt"
+            batch_file.write_text("example.com\n127.0.0.1\n", encoding="utf-8")
+
+            with (
+                patch.object(cli, "resolve", return_value=("ok", ["record"])),
+                install_mock_client(handler),
+            ):
+                result = runner.invoke(cli.app, ["check", "--file", str(batch_file)])
+
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("ALLOW", result.output)
+        self.assertIn("UNAVAILABLE", result.output)
 
 if __name__ == "__main__":
     unittest.main()
