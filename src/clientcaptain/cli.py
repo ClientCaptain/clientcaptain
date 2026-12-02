@@ -22,7 +22,6 @@ VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
 def main() -> None:
     """ClientCaptain deterministic screening CLI."""
 
-
 def resolve(domain: str, record: str) -> tuple[Literal["ok", "absent", "error"], list[str]]:
     try:
         answers = dns.resolver.resolve(domain, record, lifetime=2.0)
@@ -59,31 +58,8 @@ def add_dns_rows(table: Table, domain: str) -> None:
     table.add_row("SPF", spf_status, domain)
     table.add_row("DMARC", dmarc_status, f"_dmarc.{domain}")
 
-
-@app.command()
-def check(
-    target: str = typer.Argument(..., help="Email, domain, IPv4, or IPv6 address"),
-    file: Path | None = typer.Option(
-        None,
-        "--file",
-        "-f",
-        exists=True,
-        dir_okay=False,
-        readable=True,
-        help="Path to a file containing a list of targets (one per line) to screen",
-    ),
-    json_output: bool = typer.Option(
-        False, "--json", 
-        "-j", 
-        help="Print raw JSON API response"
-        ),
-    api_url: str = typer.Option(
-        DEFAULT_API_URL,
-        "--api-url",
-        envvar="CLIENTCAPTAIN_API_URL",
-        help="Screening API base URL (or set CLIENTCAPTAIN_API_URL)",
-    ),
-):
+def _run_single_check(target: str, json_output: bool, api_url: str) -> bool:
+        
     """Screen a target using local DNS checks and ClientCaptain threat intelligence."""
     normalized = target.strip()
     if not normalized:
@@ -150,15 +126,61 @@ def check(
         table.add_row("Live threat API", "UNAVAILABLE", str(exc))
 
     if json_output:
-        if api_error:
-            raise typer.Exit(code=1)
-        typer.echo(json.dumps(data, indent=2))
-        return
+        if not api_error:
+            typer.echo(json.dumps(data, indent=2))
+        return api_error
 
     console.print(table)
-    if api_error:
-        raise typer.Exit(code=1)
+    return api_error
 
+@app.command()
+def check(
+    
+    target: str = typer.Argument(None, help="Email, domain, IPv4, or IPv6 address"),
+    file: Path | None = typer.Option(
+        None,
+        "--file",
+        "-f",
+        # Check that the file exists, is a file (not a directory), and is readable
+        exists=True,
+        dir_okay=False,
+        readable=True,
+        help="Path to a file containing a list of targets (one per line) to screen",
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", 
+        "-j", 
+        help="Print raw JSON API response"
+        ),
+    api_url: str = typer.Option(
+        DEFAULT_API_URL,
+        "--api-url",
+        envvar="CLIENTCAPTAIN_API_URL",
+        help="Screening API base URL (or set CLIENTCAPTAIN_API_URL)",
+    ),
+):
+
+    # Exception handling for mutually exclusive options
+    if (target is None and file is None) or (target is not None and file is not None):
+        console.print("[red]Provide either a single TARGET or --file, not both.[/red]")
+        raise typer.Exit(code=2)
+
+    if file is not None:
+        targets = [
+            line.strip()
+            for line in file.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+    else:
+        targets = [target]
+
+    had_error = False
+    for item in targets:
+        if _run_single_check(item, json_output, api_url):
+            had_error = True
+
+    if had_error:
+        raise typer.Exit(code=1)
 
 if __name__ == "__main__":
     app()
