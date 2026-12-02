@@ -9,6 +9,8 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from pathlib import Path
+
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 console = Console()
 DEFAULT_API_URL = "https://www.api.clientcaptain.io"
@@ -61,7 +63,20 @@ def add_dns_rows(table: Table, domain: str) -> None:
 @app.command()
 def check(
     target: str = typer.Argument(..., help="Email, domain, IPv4, or IPv6 address"),
-    json_output: bool = typer.Option(False, "--json", "-j", help="Print raw JSON API response"),
+    file: Path | None = typer.Option(
+        None,
+        "--file",
+        "-f",
+        exists=True,
+        dir_okay=False,
+        readable=True,
+        help="Path to a file containing a list of targets (one per line) to screen",
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", 
+        "-j", 
+        help="Print raw JSON API response"
+        ),
     api_url: str = typer.Option(
         DEFAULT_API_URL,
         "--api-url",
