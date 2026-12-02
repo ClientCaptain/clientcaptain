@@ -26,6 +26,13 @@ def install_mock_client(handler):
     )
 
 
+def run_json_batch(targets, handler):
+    with tempfile.TemporaryDirectory() as tmpdir, install_mock_client(handler):
+        batch_file = Path(tmpdir) / "targets.txt"
+        batch_file.write_text(targets, encoding="utf-8")
+        return runner.invoke(cli.app, ["check", "--file", str(batch_file), "--json"])
+
+
 class TargetTypeTests(unittest.TestCase):
     def test_detects_email_domain_and_ip(self):
         self.assertEqual(cli.target_type("user@example.com"), "email")
@@ -108,7 +115,7 @@ class CheckCommandTests(unittest.TestCase):
             result = runner.invoke(cli.app, ["check", "example.com", "--json"])
 
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(json.loads(result.output), response_data)
+        self.assertEqual(result.stdout, json.dumps(response_data, indent=2) + "\n")
 
     def test_empty_target_is_rejected_without_request(self):
         result = runner.invoke(cli.app, ["check", "   "])
@@ -178,6 +185,43 @@ class CheckCommandTests(unittest.TestCase):
                 {"email": None, "domain": None, "ip": "8.8.8.8"},
             ],
         )
+
+    def test_file_json_outputs_one_array_in_input_order(self):
+        responses = {
+            "192.0.2.1": {"verdict": "FLAG", "signals": []},
+            "192.0.2.2": {"verdict": "ALLOW", "signals": []},
+        }
+
+        def handler(request):
+            return httpx.Response(200, json=responses[json.loads(request.content)["ip"]])
+
+        result = run_json_batch("192.0.2.1\n# Ignore this line\n192.0.2.2\n", handler)
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.stdout), list(responses.values()))
+        self.assertEqual(result.stdout, json.dumps(list(responses.values()), indent=2) + "\n")
+
+    def test_file_json_outputs_successes_after_a_failed_check(self):
+        response_data = {"verdict": "ALLOW", "signals": []}
+
+        def handler(request):
+            if json.loads(request.content)["ip"] == "192.0.2.1":
+                return httpx.Response(429, json={"detail": "Rate limit reached"})
+            return httpx.Response(200, json=response_data)
+
+        result = run_json_batch("192.0.2.1\n192.0.2.2\n", handler)
+
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertEqual(json.loads(result.stdout), [response_data])
+
+    def test_file_json_outputs_empty_array_without_targets(self):
+        def handler(request):
+            self.fail("Empty batch made an HTTP request")
+
+        result = run_json_batch("# No targets\n \n", handler)
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.stdout), [])
 
     def test_rejects_both_target_and_file(self):
         with tempfile.TemporaryDirectory() as tmpdir:

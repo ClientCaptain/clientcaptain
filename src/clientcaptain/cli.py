@@ -58,8 +58,7 @@ def add_dns_rows(table: Table, domain: str) -> None:
     table.add_row("SPF", spf_status, domain)
     table.add_row("DMARC", dmarc_status, f"_dmarc.{domain}")
 
-def _run_single_check(target: str, json_output: bool, api_url: str) -> bool:
-        
+def _run_single_check(target: str, json_output: bool, api_url: str) -> dict | None:
     """Screen a target using local DNS checks and ClientCaptain threat intelligence."""
     normalized = target.strip()
     if not normalized:
@@ -125,13 +124,9 @@ def _run_single_check(target: str, json_output: bool, api_url: str) -> bool:
         api_error = True
         table.add_row("Live threat API", "UNAVAILABLE", str(exc))
 
-    if json_output:
-        if not api_error:
-            typer.echo(json.dumps(data, indent=2))
-        return api_error
-
-    console.print(table)
-    return api_error
+    if not json_output:
+        console.print(table)
+    return None if api_error else data
 
 @app.command()
 def check(
@@ -150,7 +145,7 @@ def check(
     json_output: bool = typer.Option(
         False, "--json", 
         "-j", 
-        help="Print raw JSON API response"
+        help="Print the raw JSON API response, or a JSON array with --file"
         ),
     api_url: str = typer.Option(
         DEFAULT_API_URL,
@@ -174,11 +169,18 @@ def check(
     else:
         targets = [target]
 
-    # Files exceeding daily limits will be rejected by the API and errors will be reported in the output.
     had_error = False
+    results: list[dict] = []
     for item in targets:
-        if _run_single_check(item, json_output, api_url):
+        response = _run_single_check(item, json_output, api_url)
+        if response is None:
             had_error = True
+        elif json_output:
+            results.append(response)
+
+    if json_output and (file is not None or results):
+        output = results if file is not None else results[0]
+        typer.echo(json.dumps(output, indent=2))
 
     if had_error:
         raise typer.Exit(code=1)

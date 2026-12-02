@@ -24,6 +24,9 @@ Pass `--json` (`-j`) to print the raw JSON API response for shell scripts or CI/
 clientcaptain check suspicious@tempmail.com --json
 ```
 
+`clientcaptain check --file targets.txt --json` reads one target per line and prints one JSON array
+of successful responses in file order. If any check fails, the command exits with status `1`.
+
 The CLI resolves `MX`, `SPF`, and `DMARC` records locally via DNS and queries:
 
 ```text
