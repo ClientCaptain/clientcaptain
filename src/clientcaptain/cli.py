@@ -174,6 +174,7 @@ def check(
     else:
         targets = [target]
 
+    # Files exceeding daily limits will be rejected by the API and errors will be reported in the output.
     had_error = False
     for item in targets:
         if _run_single_check(item, json_output, api_url):
