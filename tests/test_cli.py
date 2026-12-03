@@ -40,6 +40,27 @@ class TargetTypeTests(unittest.TestCase):
         self.assertEqual(cli.target_type("2001:db8::1"), "ip")
 
 
+class VersionFlagTests(unittest.TestCase):
+    def test_version_flag_prints_installed_version_and_exits_zero(self):
+        for flag in ("--version", "-V"):
+            with self.subTest(flag=flag), patch.object(
+                cli.importlib.metadata, "version", return_value="1.2.3"
+            ):
+                result = runner.invoke(cli.app, [flag])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(result.stdout, "clientcaptain 1.2.3\n")
+
+    def test_version_flag_falls_back_to_dev_when_not_installed(self):
+        with patch.object(
+            cli.importlib.metadata,
+            "version",
+            side_effect=cli.importlib.metadata.PackageNotFoundError("clientcaptain"),
+        ):
+            result = runner.invoke(cli.app, ["--version"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(result.stdout, "clientcaptain dev\n")
+
+
 class CheckCommandTests(unittest.TestCase):
     def test_domain_normalizes_payload_and_shows_dns_and_verdict(self):
         requests = []
