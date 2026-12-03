@@ -1,6 +1,17 @@
+import importlib.metadata
+from collections.abc import Mapping
+
 import httpx
 
 VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
+
+
+def _default_user_agent() -> str:
+    try:
+        version = importlib.metadata.version("clientcaptain")
+    except importlib.metadata.PackageNotFoundError:
+        version = "dev"
+    return f"clientcaptain-python/{version}"
 
 
 class ClientCaptain:
@@ -9,10 +20,13 @@ class ClientCaptain:
         base_url: str = "https://www.api.clientcaptain.io",
         api_key: str | None = None,
         timeout: float = 5.0,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
-        self.headers = {"User-Agent": "clientcaptain-python/1.0.0"}
+        self.headers = dict(headers or {})
+        if not any(name.lower() == "user-agent" for name in self.headers):
+            self.headers["User-Agent"] = _default_user_agent()
         if api_key and api_key.strip():
             self.headers["Authorization"] = f"Bearer {api_key.strip()}"
 
