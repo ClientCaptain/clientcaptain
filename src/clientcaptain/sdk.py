@@ -1,3 +1,6 @@
+from collections.abc import Mapping
+from importlib.metadata import PackageNotFoundError, version
+
 import httpx
 
 VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
@@ -9,10 +12,18 @@ class ClientCaptain:
         base_url: str = "https://www.api.clientcaptain.io",
         api_key: str | None = None,
         timeout: float = 5.0,
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
-        self.headers = {"User-Agent": "clientcaptain-python/1.0.0"}
+        try:
+            package_version = version("clientcaptain")
+        except PackageNotFoundError:
+            package_version = "dev"
+        self.headers = httpx.Headers(
+            {"User-Agent": f"clientcaptain-python/{package_version}"}
+        )
+        self.headers.update(headers or {})
         if api_key and api_key.strip():
             self.headers["Authorization"] = f"Bearer {api_key.strip()}"
 

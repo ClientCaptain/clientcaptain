@@ -74,6 +74,15 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+Pass custom HTTP headers to either the synchronous or asynchronous SDK methods
+through the client constructor. A custom `User-Agent` is preserved; otherwise
+the SDK sends the installed package version (or `dev` when package metadata is
+unavailable).
+
+```python
+client = ClientCaptain(headers={"User-Agent": "my-service/2.4"})
+```
+
 ## Data & Privacy
 
 - **Local DNS checks:** `MX`, `SPF`, and `DMARC` lookups run directly from your machine against your configured DNS resolver.

@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from importlib.metadata import PackageNotFoundError
 from unittest.mock import patch
 
 import httpx
@@ -43,7 +44,8 @@ class ClientCaptainTests(unittest.TestCase):
             requests.append(request)
             return httpx.Response(200, json=response_data)
 
-        client = ClientCaptain(base_url="https://local.test/", timeout=3.0)
+        with patch("clientcaptain.sdk.version", return_value="1.0.0"):
+            client = ClientCaptain(base_url="https://local.test/", timeout=3.0)
         with install_mock_client(handler):
             result = client.screen(domain=" Example.COM. ")
 
@@ -55,6 +57,31 @@ class ClientCaptainTests(unittest.TestCase):
         )
         self.assertEqual(requests[0].headers["user-agent"], "clientcaptain-python/1.0.0")
         self.assertNotIn("authorization", requests[0].headers)
+
+    def test_user_agent_falls_back_when_package_metadata_is_missing(self):
+        with patch(
+            "clientcaptain.sdk.version",
+            side_effect=PackageNotFoundError,
+        ):
+            client = ClientCaptain()
+
+        self.assertEqual(
+            client.headers["user-agent"],
+            "clientcaptain-python/dev",
+        )
+
+    def test_custom_user_agent_is_respected_case_insensitively(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        client = ClientCaptain(headers={"user-agent": "my-service/2.4"})
+        with install_mock_client(handler):
+            client.screen(ip="127.0.0.1")
+
+        self.assertEqual(requests[0].headers["User-Agent"], "my-service/2.4")
 
     def test_screen_sends_bearer_token_when_api_key_set(self):
         requests = []
@@ -96,8 +123,10 @@ class ClientCaptainTests(unittest.TestCase):
             return httpx.Response(200, json=response_data)
 
         async def run():
+            with patch("clientcaptain.sdk.version", return_value="1.0.0"):
+                client = ClientCaptain()
             with install_mock_async_client(handler):
-                return await ClientCaptain().screen_async(email="user@example.com")
+                return await client.screen_async(email="user@example.com")
 
         result = asyncio.run(run())
         self.assertEqual(result, response_data)
@@ -105,6 +134,7 @@ class ClientCaptainTests(unittest.TestCase):
             requests[0].read(),
             b'{"email":"user@example.com","domain":null,"ip":null}',
         )
+        self.assertEqual(requests[0].headers["user-agent"], "clientcaptain-python/1.0.0")
 
     def test_screen_async_rejects_empty_payload(self):
         async def run():
