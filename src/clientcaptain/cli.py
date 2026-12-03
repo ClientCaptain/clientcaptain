@@ -1,3 +1,4 @@
+import importlib.metadata
 import ipaddress
 import json
 from typing import Literal
@@ -18,8 +19,30 @@ USER_AGENT = "clientcaptain-cli/1.0.0"
 VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
 
 
+def _get_version() -> str:
+    try:
+        return importlib.metadata.version("clientcaptain")
+    except importlib.metadata.PackageNotFoundError:
+        return "dev"
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"clientcaptain {_get_version()}")
+        raise typer.Exit()
+
+
 @app.callback()
-def main() -> None:
+def main(
+    version: bool | None = typer.Option(
+        None,
+        "--version",
+        "-V",
+        callback=_version_callback,
+        is_eager=True,
+        help="Show the installed ClientCaptain version and exit.",
+    ),
+) -> None:
     """ClientCaptain deterministic screening CLI."""
 
 def resolve(domain: str, record: str) -> tuple[Literal["ok", "absent", "error"], list[str]]:
