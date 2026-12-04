@@ -14,6 +14,14 @@ from rich.table import Table
 
 from pathlib import Path
 
+from .exceptions import (
+    ClientCaptainAuthError,
+    ClientCaptainError,
+    ClientCaptainRateLimitError,
+    ClientCaptainTimeoutError,
+)
+from .sdk import raise_for_api_error
+
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 console = Console()
 DEFAULT_API_URL = "https://www.api.clientcaptain.io"
@@ -128,10 +136,13 @@ def _run_single_check(
     signal_rules: list[str] = []
 
     try:
-        with httpx.Client(timeout=5.0, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
-            response = client.post(endpoint, json=payload)
-            response.raise_for_status()
-            data = response.json()
+        try:
+            with httpx.Client(timeout=5.0, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+                response = client.post(endpoint, json=payload)
+                raise_for_api_error(response)
+                data = response.json()
+        except httpx.TimeoutException as exc:
+            raise ClientCaptainTimeoutError(f"Request timed out: {exc}") from exc
 
         verdict = data.get("verdict") if isinstance(data, dict) else None
         if verdict not in VALID_VERDICTS:
@@ -153,17 +164,19 @@ def _run_single_check(
                         f"{signal.get('network')} · {signal.get('source')} · {signal.get('hit_count')} hits",
                     )
             table.add_row("API verdict", verdict, endpoint)
-    except httpx.HTTPStatusError as exc:
+    except ClientCaptainAuthError as exc:
         api_error = True
-        try:
-            response_detail = exc.response.json().get("detail")
-        except ValueError:
-            response_detail = None
-        detail = f"HTTP {exc.response.status_code}"
-        if response_detail:
-            detail = f"{detail}: {response_detail}"
-        table.add_row("Live threat API", "UNAVAILABLE", detail)
-    except (httpx.RequestError, ValueError) as exc:
+        table.add_row("Live threat API", "AUTH ERROR", str(exc))
+    except ClientCaptainRateLimitError as exc:
+        api_error = True
+        detail = str(exc)
+        if exc.retry_after is not None:
+            detail = f"{detail} (retry after {exc.retry_after:g}s)"
+        table.add_row("Live threat API", "RATE LIMITED", detail)
+    except ClientCaptainTimeoutError as exc:
+        api_error = True
+        table.add_row("Live threat API", "TIMEOUT", str(exc))
+    except (ClientCaptainError, httpx.RequestError, ValueError) as exc:
         api_error = True
         table.add_row("Live threat API", "UNAVAILABLE", str(exc))
 

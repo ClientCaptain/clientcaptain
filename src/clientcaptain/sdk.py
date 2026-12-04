@@ -3,7 +3,63 @@ from collections.abc import Mapping
 
 import httpx
 
+from .exceptions import (
+    ClientCaptainAPIError,
+    ClientCaptainAuthError,
+    ClientCaptainRateLimitError,
+    ClientCaptainTimeoutError,
+)
+
 VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
+
+
+def _extract_error_detail(response: httpx.Response) -> str | None:
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    if isinstance(data, dict):
+        detail = data.get("detail")
+        if detail is not None:
+            return str(detail)
+    return None
+
+
+def _parse_retry_after(header: str | None) -> float | None:
+    if not header:
+        return None
+    try:
+        return float(header.strip())
+    except ValueError:
+        return None
+
+
+def raise_for_api_error(response: httpx.Response) -> None:
+    """Translate non-2xx HTTP responses into typed ClientCaptainError subclasses."""
+    if response.is_success:
+        return
+    status = response.status_code
+    detail = _extract_error_detail(response)
+    suffix = f": {detail}" if detail else ""
+    if status in (401, 403):
+        raise ClientCaptainAuthError(
+            f"Authentication failed (HTTP {status}){suffix}",
+            status_code=status,
+            detail=detail,
+        )
+    if status == 429:
+        retry_after = _parse_retry_after(response.headers.get("Retry-After"))
+        raise ClientCaptainRateLimitError(
+            f"Rate limit exceeded (HTTP 429){suffix}",
+            status_code=status,
+            retry_after=retry_after,
+            detail=detail,
+        )
+    raise ClientCaptainAPIError(
+        f"ClientCaptain API error (HTTP {status}){suffix}",
+        status_code=status,
+        detail=detail,
+    )
 
 
 def _default_user_agent() -> str:
@@ -47,7 +103,7 @@ class ClientCaptain:
 
     @staticmethod
     def _parse_response(response: httpx.Response) -> dict:
-        response.raise_for_status()
+        raise_for_api_error(response)
         data = response.json()
         if not isinstance(data, dict) or data.get("verdict") not in VALID_VERDICTS:
             raise ValueError("Invalid response payload from ClientCaptain API")
@@ -61,9 +117,16 @@ class ClientCaptain:
         ip: str | None = None,
     ) -> dict:
         payload = self._build_payload(email, domain, ip)
-        with httpx.Client(timeout=self.timeout, follow_redirects=True, headers=self.headers) as client:
-            response = client.post(f"{self.base_url}/v1/screen", json=payload)
-            return self._parse_response(response)
+        try:
+            with httpx.Client(
+                timeout=self.timeout, follow_redirects=True, headers=self.headers
+            ) as client:
+                response = client.post(f"{self.base_url}/v1/screen", json=payload)
+                return self._parse_response(response)
+        except httpx.TimeoutException as exc:
+            raise ClientCaptainTimeoutError(f"Request timed out: {exc}") from exc
+        except httpx.RequestError as exc:
+            raise ClientCaptainAPIError(f"Network error: {exc}") from exc
 
     async def screen_async(
         self,
@@ -73,6 +136,13 @@ class ClientCaptain:
         ip: str | None = None,
     ) -> dict:
         payload = self._build_payload(email, domain, ip)
-        async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=True, headers=self.headers) as client:
-            response = await client.post(f"{self.base_url}/v1/screen", json=payload)
-            return self._parse_response(response)
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout, follow_redirects=True, headers=self.headers
+            ) as client:
+                response = await client.post(f"{self.base_url}/v1/screen", json=payload)
+                return self._parse_response(response)
+        except httpx.TimeoutException as exc:
+            raise ClientCaptainTimeoutError(f"Request timed out: {exc}") from exc
+        except httpx.RequestError as exc:
+            raise ClientCaptainAPIError(f"Network error: {exc}") from exc
