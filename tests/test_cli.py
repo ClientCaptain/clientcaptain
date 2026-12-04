@@ -281,5 +281,31 @@ class CheckCommandTests(unittest.TestCase):
         self.assertIn("ALLOW", result.output)
         self.assertIn("UNAVAILABLE", result.output)
 
+    def test_cli_handles_auth_rate_limit_timeout_and_5xx_cleanly(self):
+        cases = [
+            ("auth", lambda req: httpx.Response(401, json={"detail": "bad key"}), "AUTH ERROR"),
+            (
+                "rate_limit",
+                lambda req: httpx.Response(429, headers={"Retry-After": "30"}, json={"detail": "limit"}),
+                "RATE LIMITED",
+            ),
+            ("5xx", lambda req: httpx.Response(503, json={"detail": "offline"}), "UNAVAILABLE"),
+        ]
+        for label, handler, expected in cases:
+            with self.subTest(case=label), install_mock_client(handler):
+                result = runner.invoke(cli.app, ["check", "127.0.0.1"])
+            self.assertEqual(result.exit_code, 1, result.output)
+            self.assertIn(expected, result.output)
+            self.assertNotIn("Traceback", result.output)
+
+        def timeout_handler(req):
+            raise httpx.ReadTimeout("timed out", request=req)
+
+        with install_mock_client(timeout_handler):
+            result = runner.invoke(cli.app, ["check", "127.0.0.1"])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("TIMEOUT", result.output)
+        self.assertNotIn("Traceback", result.output)
+
 if __name__ == "__main__":
     unittest.main()
