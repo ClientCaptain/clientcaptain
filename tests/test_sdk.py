@@ -117,10 +117,6 @@ class ClientCaptainTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "At least one"):
             asyncio.run(run())
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class UserAgentTests(unittest.TestCase):
     def _sent_user_agent(self, client):
         requests = []
@@ -164,3 +160,6 @@ class UserAgentTests(unittest.TestCase):
         with install_mock_async_client(handler):
             asyncio.run(client.screen_async(domain="example.com"))
         self.assertTrue(seen[0].startswith("clientcaptain-python/"))
+
+if __name__ == "__main__":
+    unittest.main()
