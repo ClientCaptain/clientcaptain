@@ -1,4 +1,6 @@
+import csv
 import importlib.metadata
+import io
 import ipaddress
 import json
 from typing import Literal
@@ -66,7 +68,7 @@ def target_type(target: str) -> Literal["email", "domain", "ip"]:
     return "domain"
 
 
-def add_dns_rows(table: Table, domain: str) -> None:
+def add_dns_rows(table: Table, domain: str) -> tuple[str, str, str]:
     mx_state, mx_records = resolve(domain, "MX")
     txt_state, txt_records = resolve(domain, "TXT")
     dmarc_state, dmarc_records = resolve(f"_dmarc.{domain}", "TXT")
@@ -80,8 +82,18 @@ def add_dns_rows(table: Table, domain: str) -> None:
     table.add_row("MX", mx_status, domain)
     table.add_row("SPF", spf_status, domain)
     table.add_row("DMARC", dmarc_status, f"_dmarc.{domain}")
+    return mx_status, spf_status, dmarc_status
 
-def _run_single_check(target: str, json_output: bool, api_url: str) -> dict | None:
+
+CSV_COLUMNS = ("target", "type", "mx", "spf", "dmarc", "verdict", "signals")
+
+
+def _run_single_check(
+    target: str,
+    json_output: bool,
+    api_url: str,
+    csv_output: bool = False,
+) -> tuple[dict | None, dict[str, str]]:
     """Screen a target using local DNS checks and ClientCaptain threat intelligence."""
     normalized = target.strip()
     if not normalized:
@@ -95,13 +107,14 @@ def _run_single_check(target: str, json_output: bool, api_url: str) -> dict | No
     table.add_column("Details")
 
     payload: dict[str, str | None] = {"email": None, "domain": None, "ip": None}
+    mx_status = spf_status = dmarc_status = ""
     if kind == "email":
         domain = normalized.rsplit("@", 1)[-1].lower().rstrip(".")
-        add_dns_rows(table, domain)
+        mx_status, spf_status, dmarc_status = add_dns_rows(table, domain)
         payload["email"] = normalized
     elif kind == "domain":
         domain = normalized.lower().rstrip(".")
-        add_dns_rows(table, domain)
+        mx_status, spf_status, dmarc_status = add_dns_rows(table, domain)
         payload["domain"] = domain
     else:
         parsed_ip = str(ipaddress.ip_address(normalized))
@@ -111,6 +124,8 @@ def _run_single_check(target: str, json_output: bool, api_url: str) -> dict | No
     endpoint = f"{api_url.rstrip('/')}/v1/screen"
     api_error = False
     data: dict = {}
+    verdict_value = "UNAVAILABLE"
+    signal_rules: list[str] = []
 
     try:
         with httpx.Client(timeout=5.0, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
@@ -121,12 +136,17 @@ def _run_single_check(target: str, json_output: bool, api_url: str) -> dict | No
         verdict = data.get("verdict") if isinstance(data, dict) else None
         if verdict not in VALID_VERDICTS:
             api_error = True
+            verdict_value = "INVALID RESPONSE"
             table.add_row("Live threat API", "INVALID RESPONSE", "Missing or unrecognized verdict")
         else:
+            verdict_value = verdict
             for signal in data.get("signals", []):
-                if signal.get("rule") == "disposable_email":
+                rule = signal.get("rule")
+                if rule:
+                    signal_rules.append(str(rule))
+                if rule == "disposable_email":
                     table.add_row("Disposable email", "FAIL", signal.get("email_domain", ""))
-                elif signal.get("rule") == "ip_blocklist":
+                elif rule == "ip_blocklist":
                     table.add_row(
                         "IP blocklist",
                         "FAIL",
@@ -147,9 +167,18 @@ def _run_single_check(target: str, json_output: bool, api_url: str) -> dict | No
         api_error = True
         table.add_row("Live threat API", "UNAVAILABLE", str(exc))
 
-    if not json_output:
+    if not json_output and not csv_output:
         console.print(table)
-    return None if api_error else data
+    csv_row = {
+        "target": normalized,
+        "type": kind,
+        "mx": mx_status,
+        "spf": spf_status,
+        "dmarc": dmarc_status,
+        "verdict": verdict_value,
+        "signals": ";".join(signal_rules),
+    }
+    return (None if api_error else data), csv_row
 
 @app.command()
 def check(
@@ -170,6 +199,11 @@ def check(
         "-j", 
         help="Print the raw JSON API response, or a JSON array with --file"
         ),
+    csv_output: bool = typer.Option(
+        False,
+        "--csv",
+        help="Print screening results as CSV (mutually exclusive with --json)",
+    ),
     api_url: str = typer.Option(
         DEFAULT_API_URL,
         "--api-url",
@@ -183,6 +217,10 @@ def check(
         console.print("[red]Provide either a single TARGET or --file, not both.[/red]")
         raise typer.Exit(code=2)
 
+    if json_output and csv_output:
+        console.print("[red]Choose either --json or --csv, not both.[/red]")
+        raise typer.Exit(code=2)
+
     if file is not None:
         targets = [
             line.strip()
@@ -194,14 +232,22 @@ def check(
 
     had_error = False
     results: list[dict] = []
+    csv_rows: list[dict[str, str]] = []
     for item in targets:
-        response = _run_single_check(item, json_output, api_url)
+        response, csv_row = _run_single_check(item, json_output, api_url, csv_output=csv_output)
+        csv_rows.append(csv_row)
         if response is None:
             had_error = True
         elif json_output:
             results.append(response)
 
-    if json_output and (file is not None or results):
+    if csv_output:
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=CSV_COLUMNS, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(csv_rows)
+        typer.echo(buf.getvalue(), nl=False)
+    elif json_output and (file is not None or results):
         output = results if file is not None else results[0]
         typer.echo(json.dumps(output, indent=2))
 

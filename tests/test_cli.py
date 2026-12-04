@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import unittest
 from unittest.mock import patch
@@ -221,6 +223,87 @@ class CheckCommandTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(json.loads(result.stdout), list(responses.values()))
         self.assertEqual(result.stdout, json.dumps(list(responses.values()), indent=2) + "\n")
+
+    def test_csv_option_rejects_combination_with_json(self):
+        result = runner.invoke(cli.app, ["check", "example.com", "--json", "--csv"])
+        self.assertEqual(result.exit_code, 2)
+        self.assertIn("--json", result.output)
+        self.assertIn("--csv", result.output)
+
+    def test_file_csv_outputs_header_and_rows_for_email_domain_and_ip(self):
+        def handler(request):
+            body = json.loads(request.content)
+            if body["email"]:
+                return httpx.Response(
+                    200,
+                    json={
+                        "verdict": "BLOCK",
+                        "signals": [{"rule": "disposable_email", "email_domain": "tempmail.com"}],
+                    },
+                )
+            if body["domain"]:
+                return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+            return httpx.Response(
+                200,
+                json={
+                    "verdict": "FLAG",
+                    "signals": [{"rule": "ip_blocklist", "network": "192.0.2.0/24"}],
+                },
+            )
+
+        def fake_resolve(domain, record):
+            if record == "MX":
+                return "ok", ["10 mail.example.com."]
+            if record == "TXT" and domain.startswith("_dmarc."):
+                return "ok", ["v=DMARC1; p=reject"]
+            return "ok", ["v=spf1 -all"]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            batch_file = Path(tmpdir) / "targets.txt"
+            batch_file.write_text(
+                "# Header comment\nuser@tempmail.com\nexample.com\n192.0.2.1\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.object(cli, "resolve", side_effect=fake_resolve),
+                install_mock_client(handler),
+            ):
+                result = runner.invoke(cli.app, ["check", "--file", str(batch_file), "--csv"])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        rows = list(csv.DictReader(io.StringIO(result.stdout)))
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "target": "user@tempmail.com",
+                    "type": "email",
+                    "mx": "PASS",
+                    "spf": "PASS",
+                    "dmarc": "PASS",
+                    "verdict": "BLOCK",
+                    "signals": "disposable_email",
+                },
+                {
+                    "target": "example.com",
+                    "type": "domain",
+                    "mx": "PASS",
+                    "spf": "PASS",
+                    "dmarc": "PASS",
+                    "verdict": "ALLOW",
+                    "signals": "",
+                },
+                {
+                    "target": "192.0.2.1",
+                    "type": "ip",
+                    "mx": "",
+                    "spf": "",
+                    "dmarc": "",
+                    "verdict": "FLAG",
+                    "signals": "ip_blocklist",
+                },
+            ],
+        )
 
     def test_file_json_outputs_successes_after_a_failed_check(self):
         response_data = {"verdict": "ALLOW", "signals": []}
