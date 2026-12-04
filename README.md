@@ -60,6 +60,8 @@ client = ClientCaptain(
 result = client.screen(ip="185.220.101.5")
 ```
 
+Requests send `User-Agent: clientcaptain-python/<installed version>` (`clientcaptain-python/dev` if the package metadata is missing). To use your own, pass `headers={"User-Agent": "my-app/1.0"}`.
+
 Async usage:
 
 ```python

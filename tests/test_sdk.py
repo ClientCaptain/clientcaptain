@@ -1,4 +1,5 @@
 import asyncio
+import importlib.metadata
 import unittest
 from unittest.mock import patch
 
@@ -53,7 +54,10 @@ class ClientCaptainTests(unittest.TestCase):
             requests[0].read(),
             b'{"email":null,"domain":"example.com","ip":null}',
         )
-        self.assertEqual(requests[0].headers["user-agent"], "clientcaptain-python/1.0.0")
+        self.assertEqual(
+            requests[0].headers["user-agent"],
+            f"clientcaptain-python/{importlib.metadata.version('clientcaptain')}",
+        )
         self.assertNotIn("authorization", requests[0].headers)
 
     def test_screen_sends_bearer_token_when_api_key_set(self):
@@ -116,3 +120,47 @@ class ClientCaptainTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class UserAgentTests(unittest.TestCase):
+    def _sent_user_agent(self, client):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        with install_mock_client(handler):
+            client.screen(domain="example.com")
+        return requests[0].headers["user-agent"]
+
+    def test_default_user_agent_uses_installed_version(self):
+        with patch("clientcaptain.sdk.importlib.metadata.version", return_value="2.3.4"):
+            client = ClientCaptain(base_url="https://local.test")
+        self.assertEqual(self._sent_user_agent(client), "clientcaptain-python/2.3.4")
+
+    def test_user_agent_falls_back_to_dev_when_metadata_is_missing(self):
+        with patch(
+            "clientcaptain.sdk.importlib.metadata.version",
+            side_effect=importlib.metadata.PackageNotFoundError,
+        ):
+            client = ClientCaptain(base_url="https://local.test")
+        self.assertEqual(self._sent_user_agent(client), "clientcaptain-python/dev")
+
+    def test_caller_user_agent_is_kept_in_any_case(self):
+        for name in ("User-Agent", "user-agent", "USER-AGENT"):
+            with self.subTest(name=name):
+                client = ClientCaptain(base_url="https://local.test", headers={name: "my-app/9"})
+                self.assertEqual(self._sent_user_agent(client), "my-app/9")
+                self.assertEqual(len([h for h in client.headers if h.lower() == "user-agent"]), 1)
+
+    def test_async_requests_send_the_default_user_agent(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request.headers["user-agent"])
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        client = ClientCaptain(base_url="https://local.test")
+        with install_mock_async_client(handler):
+            asyncio.run(client.screen_async(domain="example.com"))
+        self.assertTrue(seen[0].startswith("clientcaptain-python/"))
