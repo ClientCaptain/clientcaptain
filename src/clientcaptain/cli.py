@@ -14,8 +14,11 @@ from rich.table import Table
 
 from pathlib import Path
 
+from clientcaptain.validation import validate_target
+
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 console = Console()
+err_console = Console(stderr=True)
 DEFAULT_API_URL = "https://www.api.clientcaptain.io"
 USER_AGENT = "clientcaptain-cli/1.0.0"
 VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
@@ -93,14 +96,25 @@ def _run_single_check(
     json_output: bool,
     api_url: str,
     csv_output: bool = False,
-) -> tuple[dict | None, dict[str, str]]:
+    *,
+    batch: bool = False,
+) -> tuple[dict | None, dict[str, str] | None]:
     """Screen a target using local DNS checks and ClientCaptain threat intelligence."""
     normalized = target.strip()
     if not normalized:
-        console.print("[red]Target cannot be empty.[/red]")
+        err_console.print("[red]Target cannot be empty.[/red]")
+        if batch:
+            return None, None
         raise typer.Exit(code=2)
 
-    kind = target_type(normalized)
+    try:
+        kind, validated = validate_target(normalized)
+    except ValueError as exc:
+        err_console.print(f"[red]Validation error: {exc}[/red]")
+        if batch:
+            return None, None
+        raise typer.Exit(code=2)
+
     table = Table(title=f"ClientCaptain check: {normalized}", show_header=True, header_style="bold cyan")
     table.add_column("Check", style="bold")
     table.add_column("Status")
@@ -109,17 +123,15 @@ def _run_single_check(
     payload: dict[str, str | None] = {"email": None, "domain": None, "ip": None}
     mx_status = spf_status = dmarc_status = ""
     if kind == "email":
-        domain = normalized.rsplit("@", 1)[-1].lower().rstrip(".")
+        domain = validated.rsplit("@", 1)[-1].lower().rstrip(".")
         mx_status, spf_status, dmarc_status = add_dns_rows(table, domain)
-        payload["email"] = normalized
+        payload["email"] = validated
     elif kind == "domain":
-        domain = normalized.lower().rstrip(".")
-        mx_status, spf_status, dmarc_status = add_dns_rows(table, domain)
-        payload["domain"] = domain
+        mx_status, spf_status, dmarc_status = add_dns_rows(table, validated)
+        payload["domain"] = validated
     else:
-        parsed_ip = str(ipaddress.ip_address(normalized))
-        table.add_row("IP format", "PASS", parsed_ip)
-        payload["ip"] = parsed_ip
+        table.add_row("IP format", "PASS", validated)
+        payload["ip"] = validated
 
     endpoint = f"{api_url.rstrip('/')}/v1/screen"
     api_error = False
@@ -234,8 +246,11 @@ def check(
     results: list[dict] = []
     csv_rows: list[dict[str, str]] = []
     for item in targets:
-        response, csv_row = _run_single_check(item, json_output, api_url, csv_output=csv_output)
-        csv_rows.append(csv_row)
+        response, csv_row = _run_single_check(
+            item, json_output, api_url, csv_output=csv_output, batch=file is not None
+        )
+        if csv_row is not None:
+            csv_rows.append(csv_row)
         if response is None:
             had_error = True
         elif json_output:
