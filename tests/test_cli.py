@@ -364,5 +364,59 @@ class CheckCommandTests(unittest.TestCase):
         self.assertIn("ALLOW", result.output)
         self.assertIn("UNAVAILABLE", result.output)
 
+    def test_single_invalid_target_exits_two_without_http_or_dns(self):
+        invalid_targets = [
+            "not-an-email",
+            "999.999.999.999",
+            "http://example.com",
+            "user@",
+            "@domain.com",
+            "foo..bar.com",
+            "localhost",
+            "bad target.com",
+        ]
+        for bad_target in invalid_targets:
+            with (
+                self.subTest(target=bad_target),
+                patch.object(cli, "resolve") as mock_resolve,
+                patch.object(cli.httpx, "Client") as mock_client,
+            ):
+                result = runner.invoke(cli.app, ["check", bad_target])
+
+            self.assertEqual(result.exit_code, 2, result.output)
+            self.assertIn("Validation error", result.output)
+            mock_resolve.assert_not_called()
+            mock_client.assert_not_called()
+
+    def test_file_batch_skips_invalid_lines_and_screens_valid_targets(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            batch_file = Path(tmpdir) / "targets.txt"
+            batch_file.write_text(
+                "http://example.com\nuser@example.com\n999.999.999.999\n8.8.8.8\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.object(cli, "resolve", return_value=("ok", ["record"])),
+                install_mock_client(handler),
+            ):
+                result = runner.invoke(cli.app, ["check", "--file", str(batch_file), "--json"])
+
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(
+            [json.loads(req.content) for req in requests],
+            [
+                {"email": "user@example.com", "domain": None, "ip": None},
+                {"email": None, "domain": None, "ip": "8.8.8.8"},
+            ],
+        )
+        self.assertEqual(json.loads(result.stdout), [{"verdict": "ALLOW", "signals": []}] * 2)
+
 if __name__ == "__main__":
     unittest.main()

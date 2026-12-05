@@ -3,6 +3,8 @@ from collections.abc import Mapping
 
 import httpx
 
+from clientcaptain.validation import validate_domain, validate_email, validate_ip
+
 VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
 
 
@@ -36,10 +38,13 @@ class ClientCaptain:
         domain: str | None,
         ip: str | None,
     ) -> dict[str, str | None]:
-        payload = {
-            "email": email.strip() if email else None,
-            "domain": domain.strip().lower().rstrip(".") if domain else None,
-            "ip": ip.strip() if ip else None,
+        raw_email = email.strip() if email is not None else ""
+        raw_domain = domain.strip() if domain is not None else ""
+        raw_ip = ip.strip() if ip is not None else ""
+        payload: dict[str, str | None] = {
+            "email": validate_email(raw_email) if raw_email else None,
+            "domain": validate_domain(raw_domain) if raw_domain else None,
+            "ip": validate_ip(raw_ip) if raw_ip else None,
         }
         if not any(payload.values()):
             raise ValueError("At least one of email, domain, or ip must be provided")

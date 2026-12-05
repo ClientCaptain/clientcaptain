@@ -117,6 +117,52 @@ class ClientCaptainTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "At least one"):
             asyncio.run(run())
 
+    def test_screen_rejects_invalid_primitives_without_http_request(self):
+        invalid_cases = [
+            {"email": "not-an-email"},
+            {"email": "user@"},
+            {"email": "@domain.com"},
+            {"email": "user@localhost"},
+            {"email": "user name@example.com"},
+            {"domain": "localhost"},
+            {"domain": "http://example.com"},
+            {"domain": "foo..bar.com"},
+            {"domain": "-example.com"},
+            {"domain": "example.com.."},
+            {"domain": "999.999.999.999"},
+            {"ip": "999.999.999.999"},
+            {"ip": "not-an-ip"},
+        ]
+        for kwargs in invalid_cases:
+            with self.subTest(kwargs=kwargs), patch("clientcaptain.sdk.httpx.Client") as mock_client:
+                with self.assertRaises(ValueError):
+                    ClientCaptain().screen(**kwargs)
+                mock_client.assert_not_called()
+
+    def test_screen_async_rejects_invalid_primitives_without_http_request(self):
+        async def run():
+            return await ClientCaptain().screen_async(email="bad@", ip="999.999.999.999")
+
+        with patch("clientcaptain.sdk.httpx.AsyncClient") as mock_client:
+            with self.assertRaises(ValueError):
+                asyncio.run(run())
+            mock_client.assert_not_called()
+
+    def test_screen_accepts_ipv6_and_canonicalizes_ip(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        with install_mock_client(handler):
+            ClientCaptain().screen(ip="2001:0db8::1")
+
+        self.assertEqual(
+            requests[0].read(),
+            b'{"email":null,"domain":null,"ip":"2001:db8::1"}',
+        )
+
 class UserAgentTests(unittest.TestCase):
     def _sent_user_agent(self, client):
         requests = []
