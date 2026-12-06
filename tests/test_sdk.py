@@ -5,7 +5,14 @@ from unittest.mock import patch
 
 import httpx
 
-from clientcaptain import ClientCaptain
+from clientcaptain import (
+    ClientCaptain,
+    ClientCaptainAPIError,
+    ClientCaptainAuthError,
+    ClientCaptainError,
+    ClientCaptainRateLimitError,
+    ClientCaptainTimeoutError,
+)
 
 HTTPX_CLIENT = httpx.Client
 HTTPX_ASYNC_CLIENT = httpx.AsyncClient
@@ -84,12 +91,75 @@ class ClientCaptainTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid response"):
                 ClientCaptain().screen(ip="127.0.0.1")
 
-    def test_screen_propagates_http_status_errors(self):
+    def test_screen_raises_api_error_on_5xx_status(self):
         with install_mock_client(
             lambda request: httpx.Response(503, json={"detail": "offline"})
         ):
-            with self.assertRaises(httpx.HTTPStatusError):
+            with self.assertRaises(ClientCaptainAPIError) as ctx:
                 ClientCaptain().screen(ip="127.0.0.1")
+        self.assertIsInstance(ctx.exception, ClientCaptainError)
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertEqual(ctx.exception.detail, "offline")
+
+    def test_screen_raises_auth_error_on_401_and_403(self):
+        for status in (401, 403):
+            with (
+                self.subTest(status=status),
+                install_mock_client(
+                    lambda request, s=status: httpx.Response(s, json={"detail": "unauthorized"})
+                ),
+            ):
+                with self.assertRaises(ClientCaptainAuthError) as ctx:
+                    ClientCaptain().screen(ip="127.0.0.1")
+                self.assertEqual(ctx.exception.status_code, status)
+                self.assertEqual(ctx.exception.detail, "unauthorized")
+
+    def test_screen_raises_rate_limit_error_with_and_without_retry_after(self):
+        with install_mock_client(
+            lambda request: httpx.Response(
+                429, headers={"Retry-After": "12.5"}, json={"detail": "slow down"}
+            )
+        ):
+            with self.assertRaises(ClientCaptainRateLimitError) as ctx:
+                ClientCaptain().screen(ip="127.0.0.1")
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(ctx.exception.retry_after, 12.5)
+
+        with install_mock_client(lambda request: httpx.Response(429, json={"detail": "limit"})):
+            with self.assertRaises(ClientCaptainRateLimitError) as ctx:
+                ClientCaptain().screen(ip="127.0.0.1")
+        self.assertIsNone(ctx.exception.retry_after)
+
+    def test_screen_raises_timeout_error_sync_and_async(self):
+        def timeout_handler(request):
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        with install_mock_client(timeout_handler):
+            with self.assertRaises(ClientCaptainTimeoutError):
+                ClientCaptain().screen(ip="127.0.0.1")
+
+        async def run():
+            with install_mock_async_client(timeout_handler):
+                return await ClientCaptain().screen_async(ip="127.0.0.1")
+
+        with self.assertRaises(ClientCaptainTimeoutError):
+            asyncio.run(run())
+
+    def test_screen_async_raises_typed_http_errors(self):
+        async def run(status):
+            with install_mock_async_client(
+                lambda request: httpx.Response(status, headers={"Retry-After": "5"}, json={"detail": "err"})
+            ):
+                return await ClientCaptain().screen_async(ip="127.0.0.1")
+
+        with self.assertRaises(ClientCaptainAuthError):
+            asyncio.run(run(401))
+        with self.assertRaises(ClientCaptainRateLimitError) as ctx:
+            asyncio.run(run(429))
+        self.assertEqual(ctx.exception.retry_after, 5.0)
+        with self.assertRaises(ClientCaptainAPIError) as api_ctx:
+            asyncio.run(run(502))
+        self.assertEqual(api_ctx.exception.status_code, 502)
 
     def test_screen_async_posts_payload_and_returns_response(self):
         requests = []
