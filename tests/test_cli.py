@@ -64,6 +64,24 @@ class VersionFlagTests(unittest.TestCase):
 
 
 class CheckCommandTests(unittest.TestCase):
+    def test_user_agent_uses_installed_version_or_dev_fallback(self):
+        for version in ("1.2.3", None):
+            expected = version or "dev"
+
+            def handler(request):
+                self.assertEqual(request.headers["User-Agent"], f"clientcaptain-cli/{expected}")
+                return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+            missing = cli.importlib.metadata.PackageNotFoundError("clientcaptain")
+            with (
+                self.subTest(version=version),
+                patch.object(cli.importlib.metadata, "version", return_value=version,
+                             side_effect=missing if version is None else None),
+                install_mock_client(handler),
+            ):
+                result = runner.invoke(cli.app, ["check", "192.0.2.1"])
+                self.assertEqual(result.exit_code, 0, result.exception)
+
     def test_domain_normalizes_payload_and_shows_dns_and_verdict(self):
         requests = []
 
