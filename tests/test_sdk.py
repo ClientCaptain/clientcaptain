@@ -1,7 +1,7 @@
 import asyncio
 import importlib.metadata
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -92,8 +92,11 @@ class ClientCaptainTests(unittest.TestCase):
                 ClientCaptain().screen(ip="127.0.0.1")
 
     def test_screen_raises_api_error_on_5xx_status(self):
-        with install_mock_client(
-            lambda request: httpx.Response(503, json={"detail": "offline"})
+        with (
+            patch("clientcaptain.sdk.time.sleep"),
+            install_mock_client(
+                lambda request: httpx.Response(503, json={"detail": "offline"})
+            ),
         ):
             with self.assertRaises(ClientCaptainAPIError) as ctx:
                 ClientCaptain().screen(ip="127.0.0.1")
@@ -115,17 +118,23 @@ class ClientCaptainTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.detail, "unauthorized")
 
     def test_screen_raises_rate_limit_error_with_and_without_retry_after(self):
-        with install_mock_client(
-            lambda request: httpx.Response(
-                429, headers={"Retry-After": "12.5"}, json={"detail": "slow down"}
-            )
+        with (
+            patch("clientcaptain.sdk.time.sleep"),
+            install_mock_client(
+                lambda request: httpx.Response(
+                    429, headers={"Retry-After": "12.5"}, json={"detail": "slow down"}
+                )
+            ),
         ):
             with self.assertRaises(ClientCaptainRateLimitError) as ctx:
                 ClientCaptain().screen(ip="127.0.0.1")
         self.assertEqual(ctx.exception.status_code, 429)
         self.assertEqual(ctx.exception.retry_after, 12.5)
 
-        with install_mock_client(lambda request: httpx.Response(429, json={"detail": "limit"})):
+        with (
+            patch("clientcaptain.sdk.time.sleep"),
+            install_mock_client(lambda request: httpx.Response(429, json={"detail": "limit"})),
+        ):
             with self.assertRaises(ClientCaptainRateLimitError) as ctx:
                 ClientCaptain().screen(ip="127.0.0.1")
         self.assertIsNone(ctx.exception.retry_after)
@@ -134,12 +143,15 @@ class ClientCaptainTests(unittest.TestCase):
         def timeout_handler(request):
             raise httpx.ReadTimeout("timed out", request=request)
 
-        with install_mock_client(timeout_handler):
+        with patch("clientcaptain.sdk.time.sleep"), install_mock_client(timeout_handler):
             with self.assertRaises(ClientCaptainTimeoutError):
                 ClientCaptain().screen(ip="127.0.0.1")
 
         async def run():
-            with install_mock_async_client(timeout_handler):
+            with (
+                patch("clientcaptain.sdk.asyncio.sleep", new_callable=AsyncMock),
+                install_mock_async_client(timeout_handler),
+            ):
                 return await ClientCaptain().screen_async(ip="127.0.0.1")
 
         with self.assertRaises(ClientCaptainTimeoutError):
@@ -147,8 +159,11 @@ class ClientCaptainTests(unittest.TestCase):
 
     def test_screen_async_raises_typed_http_errors(self):
         async def run(status):
-            with install_mock_async_client(
-                lambda request: httpx.Response(status, headers={"Retry-After": "5"}, json={"detail": "err"})
+            with (
+                patch("clientcaptain.sdk.asyncio.sleep", new_callable=AsyncMock),
+                install_mock_async_client(
+                    lambda request: httpx.Response(status, headers={"Retry-After": "5"}, json={"detail": "err"})
+                ),
             ):
                 return await ClientCaptain().screen_async(ip="127.0.0.1")
 
@@ -276,6 +291,211 @@ class UserAgentTests(unittest.TestCase):
         with install_mock_async_client(handler):
             asyncio.run(client.screen_async(domain="example.com"))
         self.assertTrue(seen[0].startswith("clientcaptain-python/"))
+
+
+class RetryTests(unittest.TestCase):
+    def test_rejects_negative_retry_configuration(self):
+        with self.assertRaisesRegex(ValueError, "max_retries"):
+            ClientCaptain(max_retries=-1)
+        with self.assertRaisesRegex(ValueError, "backoff_factor"):
+            ClientCaptain(backoff_factor=-0.1)
+
+    def test_sync_retries_transient_http_statuses_with_exponential_backoff(self):
+        for status in (429, 502, 503, 504):
+            attempts = 0
+
+            def handler(request, status_code=status):
+                nonlocal attempts
+                attempts += 1
+                if attempts <= 2:
+                    return httpx.Response(status_code, json={"detail": "temporary"})
+                return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+            with (
+                self.subTest(status=status),
+                patch("clientcaptain.sdk.time.sleep") as mock_sleep,
+                install_mock_client(handler),
+            ):
+                result = ClientCaptain(max_retries=3, backoff_factor=0.5).screen(ip="127.0.0.1")
+
+            self.assertEqual(result, {"verdict": "ALLOW", "signals": []})
+            self.assertEqual(attempts, 3)
+            self.assertEqual(
+                [call.args[0] for call in mock_sleep.call_args_list],
+                [0.5, 1.0],
+            )
+
+    def test_sync_retries_connect_and_timeout_errors_until_recovery(self):
+        for exc_cls in (httpx.ConnectError, httpx.ReadTimeout):
+            attempts = 0
+
+            def handler(request, error_type=exc_cls):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise error_type("transient failure", request=request)
+                return httpx.Response(200, json={"verdict": "FLAG", "signals": []})
+
+            with (
+                self.subTest(error=exc_cls.__name__),
+                patch("clientcaptain.sdk.time.sleep") as mock_sleep,
+                install_mock_client(handler),
+            ):
+                result = ClientCaptain(max_retries=2, backoff_factor=0.25).screen(ip="127.0.0.1")
+
+            self.assertEqual(result, {"verdict": "FLAG", "signals": []})
+            self.assertEqual(attempts, 2)
+            mock_sleep.assert_called_once_with(0.25)
+
+    def test_sync_exhausts_max_retries_and_raises_typed_errors(self):
+        attempts = 0
+
+        def rate_limit_handler(request):
+            nonlocal attempts
+            attempts += 1
+            return httpx.Response(429, headers={"Retry-After": "9"}, json={"detail": "slow down"})
+
+        with (
+            patch("clientcaptain.sdk.time.sleep") as mock_sleep,
+            install_mock_client(rate_limit_handler),
+        ):
+            with self.assertRaises(ClientCaptainRateLimitError) as ctx:
+                ClientCaptain(max_retries=3, backoff_factor=0.5).screen(ip="127.0.0.1")
+
+        self.assertEqual(attempts, 4)
+        self.assertEqual(ctx.exception.retry_after, 9.0)
+        self.assertEqual(
+            [call.args[0] for call in mock_sleep.call_args_list],
+            [0.5, 1.0, 2.0],
+        )
+
+        connect_attempts = 0
+
+        def connect_handler(request):
+            nonlocal connect_attempts
+            connect_attempts += 1
+            raise httpx.ConnectError("still offline", request=request)
+
+        with (
+            patch("clientcaptain.sdk.time.sleep") as mock_sleep,
+            install_mock_client(connect_handler),
+        ):
+            with self.assertRaises(ClientCaptainAPIError):
+                ClientCaptain(max_retries=2, backoff_factor=0.5).screen(ip="127.0.0.1")
+
+        self.assertEqual(connect_attempts, 3)
+        self.assertEqual(
+            [call.args[0] for call in mock_sleep.call_args_list],
+            [0.5, 1.0],
+        )
+
+    def test_sync_does_not_retry_non_transient_status_codes(self):
+        for status, expected_exc in (
+            (400, ClientCaptainAPIError),
+            (401, ClientCaptainAuthError),
+            (403, ClientCaptainAuthError),
+            (404, ClientCaptainAPIError),
+            (500, ClientCaptainAPIError),
+        ):
+            attempts = 0
+
+            def handler(request, status_code=status):
+                nonlocal attempts
+                attempts += 1
+                return httpx.Response(status_code, json={"detail": "permanent"})
+
+            with (
+                self.subTest(status=status),
+                patch("clientcaptain.sdk.time.sleep") as mock_sleep,
+                install_mock_client(handler),
+            ):
+                with self.assertRaises(expected_exc) as ctx:
+                    ClientCaptain(max_retries=3, backoff_factor=0.5).screen(ip="127.0.0.1")
+
+            self.assertEqual(ctx.exception.status_code, status)
+            self.assertEqual(attempts, 1)
+            mock_sleep.assert_not_called()
+
+    def test_async_retries_with_asyncio_sleep_and_does_not_block(self):
+        attempts = 0
+
+        def handler(request):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise httpx.ConnectError("reset", request=request)
+            if attempts == 2:
+                return httpx.Response(503, json={"detail": "busy"})
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        async def run():
+            with (
+                patch("clientcaptain.sdk.time.sleep") as mock_sync_sleep,
+                patch("clientcaptain.sdk.asyncio.sleep", new_callable=AsyncMock) as mock_async_sleep,
+                install_mock_async_client(handler),
+            ):
+                result = await ClientCaptain(max_retries=3, backoff_factor=0.5).screen_async(
+                    ip="127.0.0.1"
+                )
+                return result, mock_sync_sleep, mock_async_sleep
+
+        result, mock_sync_sleep, mock_async_sleep = asyncio.run(run())
+        self.assertEqual(result, {"verdict": "ALLOW", "signals": []})
+        self.assertEqual(attempts, 3)
+        mock_sync_sleep.assert_not_called()
+        self.assertEqual(
+            [call.args[0] for call in mock_async_sleep.await_args_list],
+            [0.5, 1.0],
+        )
+
+    def test_async_exhausts_retries_and_fails_immediately_on_400(self):
+        timeout_attempts = 0
+
+        def timeout_handler(request):
+            nonlocal timeout_attempts
+            timeout_attempts += 1
+            raise httpx.ReadTimeout("slow", request=request)
+
+        async def run_timeout():
+            with (
+                patch("clientcaptain.sdk.asyncio.sleep", new_callable=AsyncMock) as mock_async_sleep,
+                install_mock_async_client(timeout_handler),
+            ):
+                try:
+                    await ClientCaptain(max_retries=2, backoff_factor=0.5).screen_async(ip="127.0.0.1")
+                except ClientCaptainTimeoutError:
+                    return mock_async_sleep
+                self.fail("Expected ClientCaptainTimeoutError")
+
+        mock_async_sleep = asyncio.run(run_timeout())
+        self.assertEqual(timeout_attempts, 3)
+        self.assertEqual(
+            [call.args[0] for call in mock_async_sleep.await_args_list],
+            [0.5, 1.0],
+        )
+
+        bad_request_attempts = 0
+
+        def bad_request_handler(request):
+            nonlocal bad_request_attempts
+            bad_request_attempts += 1
+            return httpx.Response(400, json={"detail": "bad request"})
+
+        async def run_bad_request():
+            with (
+                patch("clientcaptain.sdk.asyncio.sleep", new_callable=AsyncMock) as mock_sleep,
+                install_mock_async_client(bad_request_handler),
+            ):
+                try:
+                    await ClientCaptain(max_retries=3, backoff_factor=0.5).screen_async(ip="127.0.0.1")
+                except ClientCaptainAPIError as exc:
+                    return exc, mock_sleep
+                self.fail("Expected ClientCaptainAPIError")
+
+        exc, mock_sleep = asyncio.run(run_bad_request())
+        self.assertEqual(exc.status_code, 400)
+        self.assertEqual(bad_request_attempts, 1)
+        mock_sleep.assert_not_awaited()
 
 if __name__ == "__main__":
     unittest.main()
