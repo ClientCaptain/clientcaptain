@@ -40,6 +40,9 @@ clientcaptain check 185.220.101.5 --api-url http://localhost:8000
 CLIENTCAPTAIN_API_URL=http://localhost:8000 clientcaptain check 185.220.101.5
 ```
 
+Requests from the CLI send `clientcaptain-cli/<installed-version>` as the User-Agent.
+Without installed package metadata, the CLI sends `clientcaptain-cli/dev`.
+
 ## Python SDK
 
 ```python

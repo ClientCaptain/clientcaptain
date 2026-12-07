@@ -28,7 +28,6 @@ app = typer.Typer(add_completion=False, no_args_is_help=True)
 console = Console()
 err_console = Console(stderr=True)
 DEFAULT_API_URL = "https://www.api.clientcaptain.io"
-USER_AGENT = "clientcaptain-cli/1.0.0"
 VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
 
 
@@ -149,7 +148,11 @@ def _run_single_check(
 
     try:
         try:
-            with httpx.Client(timeout=5.0, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+            with httpx.Client(
+                timeout=5.0,
+                follow_redirects=True,
+                headers={"User-Agent": f"clientcaptain-cli/{_get_version()}"},
+            ) as client:
                 response = client.post(endpoint, json=payload)
                 raise_for_api_error(response)
                 data = response.json()
