@@ -6,8 +6,8 @@ Only the latest major release of `clientcaptain` receives security updates.
 
 | Version | Supported |
 | :--- | :--- |
-| `1.0.x` | Yes |
-| `< 1.0` | No |
+| `1.1.x` | Yes |
+| `< 1.1.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -19,4 +19,4 @@ If you discover a security issue in the `clientcaptain` CLI, Python SDK, or the 
 - Steps or a proof-of-concept to reproduce the issue
 - The `clientcaptain` package version and Python version you used
 
-You will receive an acknowledgment within 48 hours, along with updates as the issue is investigated and patched.
+You will receive an acknowledgment within 24-48 business hours, along with updates as the issue is investigated and patched.
