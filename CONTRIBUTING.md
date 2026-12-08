@@ -1,133 +1,70 @@
 # Contributing to ClientCaptain
 
-Thank you for helping improve ClientCaptain. Contributions to the CLI, Python SDK,
-documentation, tests, and issue reports are welcome.
+Thank you for helping improve ClientCaptain's CLI, Python SDK, documentation,
+and tests. We welcome contributions from the community.
 
-## Ways to contribute
+## Claim an issue
 
-- Report bugs or unexpected behavior.
-- Suggest or implement CLI and SDK improvements.
-- Improve examples and documentation.
-- Add or update tests.
-- Review open issues and pull requests.
+Before starting work, comment on an open, unassigned issue to let others know
+you are working on it. If you want to propose a new feature or a large change, open an issue first to discuss it with the maintainers. This helps avoid duplicate work and ensures your contribution aligns with the project's goals.
 
-For security vulnerabilities, do not use a public issue or pull request. Follow
-the [security policy](./SECURITY.md).
+## Set up locally
 
-## Development setup
-
-ClientCaptain requires Python 3.10 or newer.
-
-1. Fork the repository and clone your fork:
-
-   ```bash
-   git clone https://github.com/<your-user>/client-captain-cli.git
-   cd client-captain-cli
-   ```
-
-2. Create and activate a virtual environment:
-
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   ```
-
-   On Windows, activate it with:
-
-   ```powershell
-   .venv\Scripts\activate
-   ```
-
-3. Install the project in editable mode:
-
-   ```bash
-   python -m pip install --upgrade pip
-   python -m pip install -e .
-   ```
-
-The editable install provides the `clientcaptain` command through the
-`clientcaptain.cli:app` entry point.
-
-## Running tests
-
-Run the complete test suite from the repository root:
+Use Python 3.12 or newer. `click>=8.2.0` is required for `CliRunner`'s separate
+stdout and stderr capture.
 
 ```bash
-python -m unittest discover -s tests -v
+git clone https://github.com/ClientCaptain/clientcaptain.git
+cd clientcaptain
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e . "click>=8.2.0"
 ```
 
-You can also run one test module while developing:
+On Windows, activate the environment with:
+
+```powershell
+.venv\Scripts\activate.ps1
+```
+
+## Run tests
+
+From the repository root, run the suite against the local source files:
 
 ```bash
-python -m unittest tests/test_cli.py -v
-python -m unittest tests/test_sdk.py -v
+PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-All tests use mocked HTTP and DNS responses; no live API or DNS request is
-required. Add a focused test for every behavior change or regression fix.
+On Windows (PowerShell):
 
-## Testing the CLI manually
-
-To exercise the CLI against the public API:
-
-```bash
-clientcaptain check suspicious@tempmail.com
-clientcaptain check example.com --json
-clientcaptain check 185.220.101.5
+```powershell
+$env:PYTHONPATH="src"; python -m unittest discover -s tests -v
 ```
 
-To test against a local or staging service:
-
-```bash
-clientcaptain check example.com --api-url http://localhost:8000
-# or
-CLIENTCAPTAIN_API_URL=http://localhost:8000 clientcaptain check example.com
-```
-
-Do not place real API keys or credentials in issues, test fixtures, or commits.
-The SDK supports an API key for Bearer authentication, but tests and examples
-must use clearly non-sensitive placeholders.
-
-## Making changes
-
-- Keep changes focused and preserve existing behavior unless a change is
-  intentional and documented.
-- Follow the existing Python style and project conventions.
-- Add or update unit tests alongside implementation changes.
-- Update `README.md` for user-visible CLI or SDK changes.
-- Do not commit generated files, virtual environments, credentials, or local
-  configuration.
-
-Before submitting a pull request, run:
-
-```bash
-python -m unittest discover -s tests -v
-python -m pip check
-```
+Tests use mocked HTTP and DNS responses; no live API or DNS access is needed.
 
 ## Pull requests
 
-1. Create a feature branch from the default branch.
-2. Keep each pull request scoped to one logical change.
-3. Add a clear description of the problem and the proposed solution.
-4. Include testing details and the commands you ran.
-5. Link related issues when applicable.
-6. Ensure the test suite passes before requesting a review.
+- Keep changes focused and include unit tests for bug fixes or new behaviour.
+- Avoid updating README.md or other documentation unless the change is relevant to the PR.
+- Run the test suite above and include the result in your PR description.
+- Reference the issue in the PR description, for example: `Closes #123`.
 
-Pull requests should include tests for bug fixes and new behavior. Screenshots
-or terminal output are helpful for visible CLI presentation changes.
+## AI-assisted contributions
 
-## Reporting bugs
+AI tools may assist with contributions, but you are responsible for reviewing
+and testing all submitted changes. Do not submit generated content you cannot
+explain, or include secrets or sensitive data in prompts, code, or tests.
 
-Please include:
+## Security vulnerabilities
 
-- A clear description of the expected and actual behavior
-- Steps to reproduce the issue
-- The command or SDK code used
-- Your Python and operating-system versions
-- Relevant output, after removing API keys and other sensitive data
+As per [SECURITY.md](https://github.com/ClientCaptain/clientcaptain/blob/main/SECURITY.md), do not report security vulnerabilities in public issues or PRs. Email
+[hello@clientcaptain.io](mailto:hello@clientcaptain.io) privately.
+
+Please also review our [Code of Conduct](https://github.com/ClientCaptain/clientcaptain/blob/main/CODE_OF_CONDUCT.md).
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the
-[MIT License](./LICENSE).
+By contributing, you agree that your contributions are licensed under the
+[MIT License](https://github.com/ClientCaptain/clientcaptain/blob/main/LICENSE).
