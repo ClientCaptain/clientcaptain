@@ -1,4 +1,6 @@
+import asyncio
 import importlib.metadata
+import time
 from collections.abc import Mapping
 
 import httpx
@@ -13,6 +15,78 @@ from .exceptions import (
 )
 
 VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
+RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+DEFAULT_MAX_RETRIES = 3
+DEFAULT_BACKOFF_FACTOR = 0.5
+
+
+def _validate_retry_config(max_retries: int, backoff_factor: float) -> None:
+    if max_retries < 0:
+        raise ValueError("max_retries must be non-negative")
+    if backoff_factor < 0:
+        raise ValueError("backoff_factor must be non-negative")
+
+
+def post_with_retry(
+    client: httpx.Client,
+    url: str,
+    *,
+    json: Mapping[str, object],
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
+) -> httpx.Response:
+    """POST with bounded exponential backoff on transient network and HTTP errors."""
+    _validate_retry_config(max_retries, backoff_factor)
+    for attempt in range(max_retries + 1):
+        try:
+            response = client.post(url, json=json)
+        except (httpx.ConnectError, httpx.TimeoutException):
+            if attempt >= max_retries:
+                raise
+            delay = backoff_factor * (2**attempt)
+            if delay > 0:
+                time.sleep(delay)
+            continue
+
+        if response.status_code in RETRYABLE_STATUS_CODES and attempt < max_retries:
+            delay = backoff_factor * (2**attempt)
+            if delay > 0:
+                time.sleep(delay)
+            continue
+        return response
+
+    raise AssertionError("unreachable")
+
+
+async def post_with_retry_async(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    json: Mapping[str, object],
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
+) -> httpx.Response:
+    """Async POST with bounded exponential backoff using asyncio.sleep."""
+    _validate_retry_config(max_retries, backoff_factor)
+    for attempt in range(max_retries + 1):
+        try:
+            response = await client.post(url, json=json)
+        except (httpx.ConnectError, httpx.TimeoutException):
+            if attempt >= max_retries:
+                raise
+            delay = backoff_factor * (2**attempt)
+            if delay > 0:
+                await asyncio.sleep(delay)
+            continue
+
+        if response.status_code in RETRYABLE_STATUS_CODES and attempt < max_retries:
+            delay = backoff_factor * (2**attempt)
+            if delay > 0:
+                await asyncio.sleep(delay)
+            continue
+        return response
+
+    raise AssertionError("unreachable")
 
 
 def _extract_error_detail(response: httpx.Response) -> str | None:
@@ -79,9 +153,14 @@ class ClientCaptain:
         api_key: str | None = None,
         timeout: float = 5.0,
         headers: Mapping[str, str] | None = None,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
     ) -> None:
+        _validate_retry_config(max_retries, backoff_factor)
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.max_retries = max_retries
+        self.backoff_factor = backoff_factor
         self.headers = dict(headers or {})
         if not any(name.lower() == "user-agent" for name in self.headers):
             self.headers["User-Agent"] = _default_user_agent()
@@ -126,7 +205,13 @@ class ClientCaptain:
             with httpx.Client(
                 timeout=self.timeout, follow_redirects=True, headers=self.headers
             ) as client:
-                response = client.post(f"{self.base_url}/v1/screen", json=payload)
+                response = post_with_retry(
+                    client,
+                    f"{self.base_url}/v1/screen",
+                    json=payload,
+                    max_retries=self.max_retries,
+                    backoff_factor=self.backoff_factor,
+                )
                 return self._parse_response(response)
         except httpx.TimeoutException as exc:
             raise ClientCaptainTimeoutError(f"Request timed out: {exc}") from exc
@@ -145,7 +230,13 @@ class ClientCaptain:
             async with httpx.AsyncClient(
                 timeout=self.timeout, follow_redirects=True, headers=self.headers
             ) as client:
-                response = await client.post(f"{self.base_url}/v1/screen", json=payload)
+                response = await post_with_retry_async(
+                    client,
+                    f"{self.base_url}/v1/screen",
+                    json=payload,
+                    max_retries=self.max_retries,
+                    backoff_factor=self.backoff_factor,
+                )
                 return self._parse_response(response)
         except httpx.TimeoutException as exc:
             raise ClientCaptainTimeoutError(f"Request timed out: {exc}") from exc

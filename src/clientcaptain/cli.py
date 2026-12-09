@@ -22,7 +22,12 @@ from .exceptions import (
     ClientCaptainRateLimitError,
     ClientCaptainTimeoutError,
 )
-from .sdk import raise_for_api_error
+from .sdk import (
+    DEFAULT_BACKOFF_FACTOR,
+    DEFAULT_MAX_RETRIES,
+    post_with_retry,
+    raise_for_api_error,
+)
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 console = Console()
@@ -105,6 +110,8 @@ def _run_single_check(
     csv_output: bool = False,
     *,
     batch: bool = False,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
 ) -> tuple[dict | None, dict[str, str] | None]:
     """Screen a target using local DNS checks and ClientCaptain threat intelligence."""
     normalized = target.strip()
@@ -153,7 +160,13 @@ def _run_single_check(
                 follow_redirects=True,
                 headers={"User-Agent": f"clientcaptain-cli/{_get_version()}"},
             ) as client:
-                response = client.post(endpoint, json=payload)
+                response = post_with_retry(
+                    client,
+                    endpoint,
+                    json=payload,
+                    max_retries=max_retries,
+                    backoff_factor=backoff_factor,
+                )
                 raise_for_api_error(response)
                 data = response.json()
         except httpx.TimeoutException as exc:

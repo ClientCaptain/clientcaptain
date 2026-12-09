@@ -181,7 +181,7 @@ class CheckCommandTests(unittest.TestCase):
         def handler(request):
             raise httpx.ConnectError("service offline", request=request)
 
-        with install_mock_client(handler):
+        with patch("clientcaptain.sdk.time.sleep"), install_mock_client(handler):
             result = runner.invoke(cli.app, ["check", "127.0.0.1"])
 
         self.assertEqual(result.exit_code, 1)
@@ -211,6 +211,7 @@ class CheckCommandTests(unittest.TestCase):
             )
 
             with (
+                patch("clientcaptain.sdk.time.sleep"),
                 patch.object(cli, "resolve", return_value=("ok", ["record"])),
                 install_mock_client(handler),
             ):
@@ -331,7 +332,8 @@ class CheckCommandTests(unittest.TestCase):
                 return httpx.Response(429, json={"detail": "Rate limit reached"})
             return httpx.Response(200, json=response_data)
 
-        result = run_json_batch("192.0.2.1\n192.0.2.2\n", handler)
+        with patch("clientcaptain.sdk.time.sleep"):
+            result = run_json_batch("192.0.2.1\n192.0.2.2\n", handler)
 
         self.assertEqual(result.exit_code, 1, result.output)
         self.assertEqual(json.loads(result.stdout), [response_data])
@@ -373,6 +375,7 @@ class CheckCommandTests(unittest.TestCase):
             batch_file.write_text("example.com\n127.0.0.1\n", encoding="utf-8")
 
             with (
+                patch("clientcaptain.sdk.time.sleep"),
                 patch.object(cli, "resolve", return_value=("ok", ["record"])),
                 install_mock_client(handler),
             ):
@@ -447,7 +450,11 @@ class CheckCommandTests(unittest.TestCase):
             ("5xx", lambda req: httpx.Response(503, json={"detail": "offline"}), "UNAVAILABLE"),
         ]
         for label, handler, expected in cases:
-            with self.subTest(case=label), install_mock_client(handler):
+            with (
+                self.subTest(case=label),
+                patch("clientcaptain.sdk.time.sleep"),
+                install_mock_client(handler),
+            ):
                 result = runner.invoke(cli.app, ["check", "127.0.0.1"])
             self.assertEqual(result.exit_code, 1, result.output)
             self.assertIn(expected, result.output)
@@ -456,11 +463,86 @@ class CheckCommandTests(unittest.TestCase):
         def timeout_handler(req):
             raise httpx.ReadTimeout("timed out", request=req)
 
-        with install_mock_client(timeout_handler):
+        with patch("clientcaptain.sdk.time.sleep"), install_mock_client(timeout_handler):
             result = runner.invoke(cli.app, ["check", "127.0.0.1"])
         self.assertEqual(result.exit_code, 1, result.output)
         self.assertIn("TIMEOUT", result.output)
         self.assertNotIn("Traceback", result.output)
+
+    def test_cli_retries_transient_errors_and_recovers(self):
+        attempts = 0
+
+        def handler(request):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise httpx.ConnectError("temporary disconnect", request=request)
+            if attempts == 2:
+                return httpx.Response(503, json={"detail": "unavailable"})
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        with patch("clientcaptain.sdk.time.sleep") as mock_sleep, install_mock_client(handler):
+            result = runner.invoke(cli.app, ["check", "127.0.0.1", "--json"])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.stdout), {"verdict": "ALLOW", "signals": []})
+        self.assertEqual(attempts, 3)
+        self.assertEqual([call.args[0] for call in mock_sleep.call_args_list], [0.5, 1.0])
+
+    def test_cli_batch_recovers_from_transient_429_without_failing_run(self):
+        seen: dict[str, int] = {}
+
+        def handler(request):
+            ip = json.loads(request.content)["ip"]
+            seen[ip] = seen.get(ip, 0) + 1
+            if ip == "192.0.2.1" and seen[ip] == 1:
+                return httpx.Response(429, json={"detail": "rate limit"})
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        with patch("clientcaptain.sdk.time.sleep") as mock_sleep:
+            result = run_json_batch("192.0.2.1\n192.0.2.2\n", handler)
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.stdout), [{"verdict": "ALLOW", "signals": []}] * 2)
+        self.assertEqual(seen, {"192.0.2.1": 2, "192.0.2.2": 1})
+        mock_sleep.assert_called_once_with(0.5)
+
+    def test_cli_does_not_retry_non_transient_4xx(self):
+        for status, expected in ((400, "UNAVAILABLE"), (401, "AUTH ERROR")):
+            attempts = 0
+
+            def handler(request, status_code=status):
+                nonlocal attempts
+                attempts += 1
+                return httpx.Response(status_code, json={"detail": "rejected"})
+
+            with (
+                self.subTest(status=status),
+                patch("clientcaptain.sdk.time.sleep") as mock_sleep,
+                install_mock_client(handler),
+            ):
+                result = runner.invoke(cli.app, ["check", "127.0.0.1"])
+
+            self.assertEqual(result.exit_code, 1, result.output)
+            self.assertIn(expected, result.output)
+            self.assertEqual(attempts, 1)
+            mock_sleep.assert_not_called()
+
+    def test_cli_exhausts_retries_on_persistent_503(self):
+        attempts = 0
+
+        def handler(request):
+            nonlocal attempts
+            attempts += 1
+            return httpx.Response(503, json={"detail": "offline"})
+
+        with patch("clientcaptain.sdk.time.sleep") as mock_sleep, install_mock_client(handler):
+            result = runner.invoke(cli.app, ["check", "127.0.0.1"])
+
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("UNAVAILABLE", result.output)
+        self.assertEqual(attempts, 4)
+        self.assertEqual([call.args[0] for call in mock_sleep.call_args_list], [0.5, 1.0, 2.0])
 
 if __name__ == "__main__":
     unittest.main()
