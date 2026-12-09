@@ -1,6 +1,13 @@
 # ClientCaptain
 
-[GitHub](https://github.com/ClientCaptain/clientcaptain) · [Documentation](https://clientcaptain.io/docs)
+**Project:** [Website](https://clientcaptain.io) · [Documentation](https://clientcaptain.io/docs) · [GitHub](https://github.com/ClientCaptain/clientcaptain) · [Email](mailto:hello@clientcaptain.io)
+
+**Social:**
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-ClientCaptain-blue?style=social&logo=linkedin)](https://www.linkedin.com/company/clientcaptain)
+[![X](https://img.shields.io/badge/X-ClientCaptain-black?style=social&logo=x)](https://www.x.com/clientcaptain)
+[![YouTube](https://img.shields.io/badge/YouTube-ClientCaptain-red?style=social&logo=youtube)](https://www.youtube.com/@clientcaptain)
+[![Instagram](https://img.shields.io/badge/Instagram-clientcaptain.io-E4405F?style=social&logo=instagram)](https://www.instagram.com/clientcaptain.io)
+[![Facebook](https://img.shields.io/badge/Facebook-ClientCaptain-blue?style=social&logo=facebook)](https://www.facebook.com/clientcaptain)
 
 Open-source CLI and Python SDK for email, domain, and IP screening.
 
