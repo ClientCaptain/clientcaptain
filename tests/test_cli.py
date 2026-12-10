@@ -544,5 +544,95 @@ class CheckCommandTests(unittest.TestCase):
         self.assertEqual(attempts, 4)
         self.assertEqual([call.args[0] for call in mock_sleep.call_args_list], [0.5, 1.0, 2.0])
 
+    def test_output_flag_writes_single_json_result_to_file(self):
+        response_data = {"verdict": "ALLOW", "signals": []}
+
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            patch.object(cli, "resolve", return_value=("ok", ["record"])),
+            install_mock_client(lambda request: httpx.Response(200, json=response_data)),
+        ):
+            out_path = Path(tmpdir) / "result.json"
+            result = runner.invoke(
+                cli.app, ["check", "user@example.com", "--json", "--output", str(out_path)]
+            )
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(out_path.read_text(encoding="utf-8"), json.dumps(response_data, indent=2) + "\n")
+
+    def test_output_flag_writes_batch_csv_results_to_file(self):
+        responses = {
+            "192.0.2.1": {"verdict": "ALLOW", "signals": []},
+            "192.0.2.2": {
+                "verdict": "BLOCK",
+                "signals": [{"rule": "ip_blocklist", "network": "192.0.2.0/24", "source": "feed", "hit_count": 3}],
+            },
+        }
+
+        def handler(request):
+            ip = json.loads(request.content)["ip"]
+            return httpx.Response(200, json=responses[ip])
+
+        with tempfile.TemporaryDirectory() as tmpdir, install_mock_client(handler):
+            batch_file = Path(tmpdir) / "targets.txt"
+            batch_file.write_text("192.0.2.1\n192.0.2.2\n", encoding="utf-8")
+            out_path = Path(tmpdir) / "results.csv"
+
+            result = runner.invoke(
+                cli.app, ["check", "--file", str(batch_file), "--csv", "-o", str(out_path)]
+            )
+
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(result.stdout, "")
+            rows = list(csv.DictReader(io.StringIO(out_path.read_text(encoding="utf-8"))))
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["target"], "192.0.2.1")
+            self.assertEqual(rows[0]["verdict"], "ALLOW")
+            self.assertEqual(rows[1]["target"], "192.0.2.2")
+            self.assertEqual(rows[1]["verdict"], "BLOCK")
+            self.assertEqual(rows[1]["signals"], "ip_blocklist")
+
+    def test_output_flag_writes_batch_json_array_to_file(self):
+        responses = {
+            "192.0.2.1": {"verdict": "FLAG", "signals": []},
+            "192.0.2.2": {"verdict": "ALLOW", "signals": []},
+        }
+
+        def handler(request):
+            return httpx.Response(200, json=responses[json.loads(request.content)["ip"]])
+
+        with tempfile.TemporaryDirectory() as tmpdir, install_mock_client(handler):
+            batch_file = Path(tmpdir) / "targets.txt"
+            batch_file.write_text("192.0.2.1\n192.0.2.2\n", encoding="utf-8")
+            out_path = Path(tmpdir) / "results.json"
+
+            result = runner.invoke(
+                cli.app, ["check", "--file", str(batch_file), "--json", "-o", str(out_path)]
+            )
+
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(json.loads(out_path.read_text(encoding="utf-8")), list(responses.values()))
+
+    def test_output_flag_requires_json_or_csv(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = Path(tmpdir) / "results.txt"
+            result = runner.invoke(cli.app, ["check", "192.0.2.1", "-o", str(out_path)])
+            self.assertEqual(result.exit_code, 2)
+            self.assertIn("--output", result.output)
+            self.assertFalse(out_path.exists())
+
+    def test_output_flag_reports_write_failure_cleanly(self):
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            install_mock_client(lambda request: httpx.Response(200, json={"verdict": "ALLOW", "signals": []})),
+        ):
+            missing_parent = Path(tmpdir) / "no-such-dir" / "results.json"
+            result = runner.invoke(
+                cli.app, ["check", "192.0.2.1", "--json", "-o", str(missing_parent)]
+            )
+            self.assertEqual(result.exit_code, 1)
+            self.assertIn("Failed to write output file", result.output)
+
 if __name__ == "__main__":
     unittest.main()

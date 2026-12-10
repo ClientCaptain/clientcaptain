@@ -248,6 +248,13 @@ def check(
         "--csv",
         help="Print screening results as CSV (mutually exclusive with --json)",
     ),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        "-o",
+        dir_okay=False,
+        help="Write UTF-8 CSV or JSON results directly to a file",
+    ),
     api_url: str = typer.Option(
         DEFAULT_API_URL,
         "--api-url",
@@ -263,6 +270,10 @@ def check(
 
     if json_output and csv_output:
         console.print("[red]Choose either --json or --csv, not both.[/red]")
+        raise typer.Exit(code=2)
+
+    if output is not None and not (json_output or csv_output):
+        console.print("[red]--output requires --json or --csv.[/red]")
         raise typer.Exit(code=2)
 
     if file is not None:
@@ -293,10 +304,26 @@ def check(
         writer = csv.DictWriter(buf, fieldnames=CSV_COLUMNS, lineterminator="\n")
         writer.writeheader()
         writer.writerows(csv_rows)
-        typer.echo(buf.getvalue(), nl=False)
+        rendered = buf.getvalue()
+        if output is not None:
+            try:
+                output.write_text(rendered, encoding="utf-8", newline="\n")
+            except OSError as exc:
+                err_console.print(f"[red]Failed to write output file {output}: {exc}[/red]")
+                raise typer.Exit(code=1) from exc
+        else:
+            typer.echo(rendered, nl=False)
     elif json_output and (file is not None or results):
-        output = results if file is not None else results[0]
-        typer.echo(json.dumps(output, indent=2))
+        payload_out = results if file is not None else results[0]
+        rendered = json.dumps(payload_out, indent=2)
+        if output is not None:
+            try:
+                output.write_text(rendered + "\n", encoding="utf-8", newline="\n")
+            except OSError as exc:
+                err_console.print(f"[red]Failed to write output file {output}: {exc}[/red]")
+                raise typer.Exit(code=1) from exc
+        else:
+            typer.echo(rendered)
 
     if had_error:
         raise typer.Exit(code=1)
