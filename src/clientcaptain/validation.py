@@ -61,10 +61,10 @@ def validate_email(value: str) -> str:
     ):
         raise ValueError(f"Invalid email address: {normalized!r}")
     try:
-        validate_domain(domain)
+        normalized_domain = validate_domain(domain)
     except ValueError as exc:
         raise ValueError(f"Invalid email address: {normalized!r}") from exc
-    return normalized
+    return f"{local}@{normalized_domain}"
 
 
 def validate_target(value: str) -> tuple[Literal["email", "domain", "ip"], str]:

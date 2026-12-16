@@ -130,6 +130,25 @@ class CheckCommandTests(unittest.TestCase):
         self.assertIn("tempmail.com", result.output)
         self.assertIn("BLOCK", result.output)
 
+    def test_email_normalizes_domain_and_preserves_local_part_in_payload(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        with (
+            patch.object(cli, "resolve", return_value=("ok", ["record"])),
+            install_mock_client(handler),
+        ):
+            result = runner.invoke(cli.app, ["check", " User@EXAMPLE.COM. "])
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(
+            json.loads(requests[0].content),
+            {"email": "User@example.com", "domain": None, "ip": None},
+        )
+
     def test_ip_is_canonicalized_in_payload(self):
         requests = []
 

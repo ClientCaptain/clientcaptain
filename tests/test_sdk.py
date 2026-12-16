@@ -248,6 +248,37 @@ class ClientCaptainTests(unittest.TestCase):
             b'{"email":null,"domain":null,"ip":"2001:db8::1"}',
         )
 
+    def test_screen_normalizes_email_domain_while_preserving_local_part(self):
+        sync_requests = []
+
+        def sync_handler(request):
+            sync_requests.append(request)
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        with install_mock_client(sync_handler):
+            ClientCaptain().screen(email=" User@EXAMPLE.COM. ")
+
+        self.assertEqual(
+            sync_requests[0].read(),
+            b'{"email":"User@example.com","domain":null,"ip":null}',
+        )
+
+        async_requests = []
+
+        def async_handler(request):
+            async_requests.append(request)
+            return httpx.Response(200, json={"verdict": "ALLOW", "signals": []})
+
+        async def run():
+            with install_mock_async_client(async_handler):
+                return await ClientCaptain().screen_async(email=" User@EXAMPLE.COM. ")
+
+        asyncio.run(run())
+        self.assertEqual(
+            async_requests[0].read(),
+            b'{"email":"User@example.com","domain":null,"ip":null}',
+        )
+
 class UserAgentTests(unittest.TestCase):
     def _sent_user_agent(self, client):
         requests = []
