@@ -62,13 +62,6 @@ clientcaptain -V
 Email, domain, and IP targets are validated before a screening request is sent. Invalid targets
 exit with status `2`.
 
-To override the default API endpoint (for example, when testing locally), pass `--api-url` or set `CLIENTCAPTAIN_API_URL`:
-
-```bash
-clientcaptain check 185.220.101.5 --api-url http://localhost:8000
-CLIENTCAPTAIN_API_URL=http://localhost:8000 clientcaptain check 185.220.101.5
-```
-
 ## Python SDK
 
 ```python
@@ -79,7 +72,7 @@ result = client.screen(email="user@example.com")
 print(result["verdict"])  # ALLOW | FLAG | BLOCK
 ```
 
-`api_key` is optional. Anonymous requests work within public rate limits (`10 requests/min`, `200 requests/day` per IP). Pass `api_key` for authenticated endpoints, or override `base_url` and `timeout`:
+`api_key` is optional. Anonymous requests work within public rate limits (`10 requests/min`, `200 requests/day` per IP). Pass `api_key` for authenticated endpoints (coming soon).
 
 ```python
 client = ClientCaptain(
