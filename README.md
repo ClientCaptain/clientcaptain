@@ -29,7 +29,7 @@ pip install clientcaptain
 ## CLI
 
 ```bash
-clientcaptain check suspicious@tempmail.com
+clientcaptain check user@example.com
 clientcaptain check example.com
 clientcaptain check 185.220.101.5
 ```
@@ -37,7 +37,7 @@ clientcaptain check 185.220.101.5
 Pass `--json` (`-j`) to print the raw JSON API response for shell scripts or CI/CD pipelines:
 
 ```bash
-clientcaptain check suspicious@tempmail.com --json
+clientcaptain check user@example.com --json
 ```
 
 `clientcaptain check --file targets.txt --json` reads one target per line and prints one JSON array
@@ -46,7 +46,7 @@ of successful responses in file order. If any check fails, the command exits wit
 Use `--csv` to print a structured CSV table instead:
 
 ```bash
-clientcaptain check suspicious@tempmail.com --csv
+clientcaptain check user@example.com --csv
 clientcaptain check --file targets.txt --csv
 ```
 
