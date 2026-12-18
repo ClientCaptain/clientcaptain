@@ -276,6 +276,16 @@ def check(
         console.print("[red]--output requires --json or --csv.[/red]")
         raise typer.Exit(code=2)
 
+    if (
+        file is not None
+        and output is not None
+        and file.resolve() == output.resolve()
+    ):
+        err_console.print(
+            "[red]Error: --output cannot point to the same file as --file.[/red]"
+        )
+        raise typer.Exit(code=2)
+
     if file is not None:
         targets = [
             line.strip()

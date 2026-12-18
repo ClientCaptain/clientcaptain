@@ -641,6 +641,49 @@ class CheckCommandTests(unittest.TestCase):
             self.assertIn("--output", result.output)
             self.assertFalse(out_path.exists())
 
+    def test_output_same_as_input_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            batch_file = Path(tmpdir) / "targets.txt"
+            batch_file.write_text("192.0.2.1\n", encoding="utf-8")
+            result = runner.invoke(
+                cli.app,
+                ["check", "--file", str(batch_file), "--csv", "-o", str(batch_file)],
+            )
+            self.assertEqual(result.exit_code, 2)
+            self.assertIn(
+                "Error: --output cannot point to the same file as --file.",
+                result.output,
+            )
+            self.assertEqual(batch_file.read_text(encoding="utf-8"), "192.0.2.1\n")
+
+    def test_output_relative_alias_of_input_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            batch_file = Path(tmpdir) / "targets.txt"
+            batch_file.write_text("192.0.2.1\n", encoding="utf-8")
+            alias = Path(tmpdir) / "." / "targets.txt"
+            result = runner.invoke(
+                cli.app,
+                ["check", "--file", str(batch_file), "--json", "-o", str(alias)],
+            )
+            self.assertEqual(result.exit_code, 2)
+            self.assertEqual(batch_file.read_text(encoding="utf-8"), "192.0.2.1\n")
+
+    def test_output_symlink_to_input_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            batch_file = Path(tmpdir) / "targets.txt"
+            batch_file.write_text("192.0.2.1\n", encoding="utf-8")
+            link = Path(tmpdir) / "link.txt"
+            try:
+                link.symlink_to(batch_file)
+            except OSError:
+                self.skipTest("symlinks not available")
+            result = runner.invoke(
+                cli.app,
+                ["check", "--file", str(batch_file), "--csv", "-o", str(link)],
+            )
+            self.assertEqual(result.exit_code, 2)
+            self.assertEqual(batch_file.read_text(encoding="utf-8"), "192.0.2.1\n")
+
     def test_output_flag_reports_write_failure_cleanly(self):
         with (
             tempfile.TemporaryDirectory() as tmpdir,
