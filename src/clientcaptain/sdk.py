@@ -149,7 +149,7 @@ def _default_user_agent() -> str:
 class ClientCaptain:
     def __init__(
         self,
-        base_url: str = "https://www.api.clientcaptain.io",
+        base_url: str = "https://api.clientcaptain.io",
         api_key: str | None = None,
         timeout: float = 5.0,
         headers: Mapping[str, str] | None = None,

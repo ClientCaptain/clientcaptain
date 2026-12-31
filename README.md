@@ -76,7 +76,7 @@ print(result["verdict"])  # ALLOW | FLAG | BLOCK
 
 ```python
 client = ClientCaptain(
-    base_url="https://www.api.clientcaptain.io",
+    base_url="https://api.clientcaptain.io",
     api_key="cc_live_...",
     timeout=10.0,
 )
@@ -129,7 +129,7 @@ asyncio.run(main())
 ## Data & Privacy
 
 - **Local DNS checks:** `MX`, `SPF`, and `DMARC` lookups run directly from your machine against your configured DNS resolver.
-- **API lookups:** Only the normalized target (`email`, `domain`, or `ip`) is sent over HTTPS to `www.api.clientcaptain.io` to check disposable domain lists and IP/CIDR blocklists. Nothing else is sent or logged. The API does not store any personally identifiable information (PII) or other sensitive data.
+- **API lookups:** Only the normalized target (`email`, `domain`, or `ip`) is sent over HTTPS to `api.clientcaptain.io` to check disposable domain lists and IP/CIDR blocklists. Nothing else is sent or logged. The API does not store any personally identifiable information (PII) or other sensitive data.
 - **Failure behaviour:** If the API is unreachable, rate-limited (`HTTP 429`), or returns an invalid payload, the CLI exits with status code `1` and the SDK raises an exception rather than defaulting to `ALLOW`.
 
 ## Disclaimer

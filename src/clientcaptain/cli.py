@@ -32,7 +32,7 @@ from .sdk import (
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 console = Console()
 err_console = Console(stderr=True)
-DEFAULT_API_URL = "https://www.api.clientcaptain.io"
+DEFAULT_API_URL = "https://api.clientcaptain.io"
 VALID_VERDICTS = {"ALLOW", "FLAG", "BLOCK"}
 
 
